@@ -3,19 +3,13 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
-import type { PlaylistSort, PlaylistSortBy } from '@/composables/library/usePlaylistSort'
+import type { PlaylistSort } from '@/composables/library/usePlaylistSort'
 import { createContextMenuItem, createContextMenuSeparator, type ContextMenuActionItem } from '@/utils/contextMenu'
+import { PLAYLIST_SORT_DIRECTIONS, PLAYLIST_SORT_LABELS } from './playlistSortText'
 
 const props = defineProps<{ sort: PlaylistSort }>()
 const { t } = useI18n()
 
-const LABELS: Record<PlaylistSortBy, string> = {
-  default: 'library.local_sort_default',
-  added: 'library.playlist_sort_added',
-  title: 'library.local_sort_title',
-  artist: 'library.local_sort_artist',
-  album: 'library.local_sort_album',
-}
 const MENU_GAP = 6
 
 const menu = ref({ open: false, x: 0, y: 0 })
@@ -24,12 +18,20 @@ function choice(id: string, label: string, checked: boolean) {
   return createContextMenuItem(t(label), { id, checked, icon: checked ? 'check' : undefined })
 }
 
-const items = computed(() => [
-  ...props.sort.options.map(by => choice(by, LABELS[by], by === props.sort.by)),
-  createContextMenuSeparator('direction'),
-  choice('ascending', 'download.sort_ascending', !props.sort.descending),
-  choice('descending', 'download.sort_descending', props.sort.descending),
-])
+const items = computed(() => {
+  const { by: current, descending, options } = props.sort
+  const [up, down] = PLAYLIST_SORT_DIRECTIONS[current]
+  return [
+    ...options.flatMap(by => [
+      // 从这一项起是播放统计，和歌曲本身的信息隔开
+      ...(by === 'plays' ? [createContextMenuSeparator('plays')] : []),
+      choice(by, PLAYLIST_SORT_LABELS[by], by === current),
+    ]),
+    createContextMenuSeparator('direction'),
+    choice('ascending', up, !descending),
+    choice('descending', down, descending),
+  ]
+})
 
 function openMenu(event: MouseEvent) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()

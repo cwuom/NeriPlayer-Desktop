@@ -5,11 +5,17 @@ import { isKnownTime, sortLocalTracks } from '@/modules/library/localTrackSort'
 import type { TrackInfo } from '@/types/track'
 import { asRecord } from '@/utils/json'
 import { createLogger } from '@/utils/logger'
+import { usePlaylistPlays } from './usePlaylistPlays'
 
 const log = createLogger('playlist-sort')
 
-const PLAYLIST_SORTS = ['default', 'added', 'title', 'artist', 'album'] as const
+const PLAYLIST_SORTS = ['default', 'title', 'artist', 'album', 'duration', 'added', 'plays', 'listened', 'played'] as const
 export type PlaylistSortBy = typeof PLAYLIST_SORTS[number]
+
+/** 要读播放统计的几项 */
+const PLAYS_SORTS: readonly PlaylistSortBy[] = ['plays', 'listened', 'played']
+/** 刚选上时从新到旧、从多到少，和 Android 一样 */
+const DESCENDING_FIRST: readonly PlaylistSortBy[] = ['added', ...PLAYS_SORTS]
 
 interface SortChoice { by: PlaylistSortBy, descending: boolean }
 
@@ -55,36 +61,51 @@ export function usePlaylistSort(playlistKey: MaybeRefOrGetter<string | null>) {
     choice.value = choiceOf(next)
   }, { flush: 'sync' })
 
+  const addedAtOf = shallowRef((track: TrackInfo) => track.addedAt)
   const hasAddedTimes = shallowRef<Ref<boolean>>()
   const options = computed(() => PLAYLIST_SORTS.filter(by => by !== 'added' || hasAddedTimes.value?.value))
   /** 记着按添加时间排、这次却没有时间可用时，按默认顺序显示，记住的选择不丢 */
   const by = computed(() => (options.value.includes(choice.value.by) ? choice.value.by : 'default'))
   const descending = computed(() => choice.value.descending)
   const active = computed(() => by.value !== 'default' || descending.value)
+  const { refresh, addMissing, playsOf } = usePlaylistPlays()
 
   function change(next: Partial<SortChoice>) {
     choice.value = { by: by.value, descending: descending.value, ...next }
     remember(key, choice.value)
   }
 
+  function sortBy(next: PlaylistSortBy) {
+    if (next !== by.value) change({ by: next, descending: DESCENDING_FIRST.includes(next) })
+  }
+
+  function sortRow(track: TrackInfo) {
+    const plays = playsOf(track)
+    return {
+      track, title: track.title, artist: track.artist, album: displayAlbum(track.album),
+      durationMs: track.durationMs, addedAt: addedAtOf.value(track),
+      plays: plays?.playCount, listened: plays?.totalListenMs, played: plays?.lastPlayedAt,
+    }
+  }
+
   /** 排好的歌单。默认顺序时就是传进来的那一份 */
   function apply(
     source: Ref<TrackInfo[]>, addedAt: (track: TrackInfo) => number | undefined = track => track.addedAt,
   ): ComputedRef<TrackInfo[]> {
+    addedAtOf.value = addedAt
     hasAddedTimes.value = computed(() => source.value.some(track => isKnownTime(addedAt(track))))
-    return computed(() => {
-      if (!active.value) return source.value
-      const rows = source.value.map(track => ({
-        track, title: track.title, artist: track.artist, album: displayAlbum(track.album),
-        durationMs: track.durationMs, addedAt: addedAt(track),
-      }))
-      return sortLocalTracks(rows, by.value, descending.value).map(row => row.track)
-    })
+    watch([by, source], ([next, tracks], [previous]) => {
+      if (!PLAYS_SORTS.includes(next)) return
+      void (next === previous ? addMissing(tracks) : refresh(tracks))
+    }, { immediate: true })
+    return computed(() => (active.value
+      ? sortLocalTracks(source.value.map(sortRow), by.value, descending.value).map(row => row.track)
+      : source.value))
   }
 
   return reactive({
-    options, by, descending, active, apply,
-    sortBy: (next: PlaylistSortBy) => change({ by: next }),
+    options, by, descending, active, apply, sortBy, playsOf,
+    addedAt: (track: TrackInfo) => addedAtOf.value(track),
     setDescending: (next: boolean) => change({ descending: next }),
   })
 }

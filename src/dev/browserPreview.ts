@@ -51,6 +51,13 @@ function samplePlaylistUsage() {
   }))
 }
 
+/** 每三首留一首没听过的，次数和时长的先后不一样 */
+function samplePlays(index: number) {
+  if (index % 3 === 2) return null
+  const playCount = (index * 7) % 23 + 1
+  return { playCount, totalListenMs: playCount * (120_000 + index * 9_000), lastPlayedAt: Date.now() - index * 5 * 3_600_000 }
+}
+
 function neteaseSongs(count: number) {
   return Array.from({ length: count }, (_, index) => ({
     id: 1000 + index,
@@ -317,6 +324,8 @@ function respond(cmd: string, args?: Record<string, unknown>): unknown {
       return playbackHistory()
     case 'get_track_playback_stat':
       return playbackStatsOverview().find(summary => summary.period === 'all')?.items[0] ?? null
+    case 'get_tracks_playback_plays':
+      return Array.isArray(args?.tracks) ? args.tracks.map((_, index) => samplePlays(index)) : []
     case 'get_song_analysis':
       return null
     case 'get_track_moods':

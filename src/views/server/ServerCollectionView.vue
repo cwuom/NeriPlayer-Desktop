@@ -111,6 +111,7 @@ const { fabVisible, locate } = useLocateCurrentTrack({
         :queue="tracks"
         :reset-key="`${String(route.params.id)}:${search}`"
         :hide-album="!isPlaylist"
+        :sort="playlistSort"
       />
     </template>
 

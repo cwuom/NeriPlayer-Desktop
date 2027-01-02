@@ -21,6 +21,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
+import PlaylistSortDetail from '@/components/library/PlaylistSortDetail.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
@@ -971,7 +972,7 @@ onUnmounted(() => {
           @delete="requestBatchRemove"
           @exit="leaveSelectionMode"
         />
-        <TrackListHeader album more />
+        <TrackListHeader album more :sort="playlistSort" />
         <div ref="trackListRef" class="track-list">
         <div
           class="drop-indicator"
@@ -1023,6 +1024,7 @@ onUnmounted(() => {
             <div class="track-meta">{{ track.artist }}<span v-if="displayAlbum(track.album)" class="track-meta-album"> · {{ displayAlbum(track.album) }}</span></div>
           </div>
           <div class="track-album">{{ displayAlbum(track.album) }}</div>
+          <PlaylistSortDetail :sort="playlistSort" :track="track" album-shown />
           <span
             v-if="downloadStore.isDownloaded(track.id)"
             class="track-download-badge material-symbols-rounded filled"

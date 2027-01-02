@@ -12,6 +12,7 @@ import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
+import PlaylistSortDetail from '@/components/library/PlaylistSortDetail.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
@@ -546,6 +547,7 @@ onMounted(() => {
               <div class="track-title">{{ track.title }}</div>
               <div class="track-meta">{{ track.artist }}</div>
             </div>
+            <PlaylistSortDetail :sort="playlistSort" :track="track" />
             <div class="track-duration">{{ formatDuration(displayDurationMs(track)) }}</div>
             <button v-if="!selectionMode" class="track-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openTrackMenu($event, track)">
               <span class="material-symbols-rounded">more_vert</span>

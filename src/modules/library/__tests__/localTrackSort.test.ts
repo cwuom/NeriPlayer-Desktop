@@ -17,6 +17,14 @@ describe('sorting songs', () => {
     expect(ids(sortLocalTracks(tracks, by, true))).toEqual(['b', 'a', 'blank'])
   })
 
+  it('counts songs never heard as zero plays and puts an unknown length last', () => {
+    const tracks = [track('often', { plays: 9 }), track('never', { durationMs: 0 }), track('once', { plays: 1, durationMs: 5 })]
+    expect(ids(sortLocalTracks(tracks, 'plays'))).toEqual(['never', 'once', 'often'])
+    expect(ids(sortLocalTracks(tracks, 'plays', true))).toEqual(['often', 'once', 'never'])
+    expect(ids(sortLocalTracks(tracks, 'duration'))).toEqual(['often', 'once', 'never'])
+    expect(ids(sortLocalTracks(tracks, 'duration', true))).toEqual(['once', 'often', 'never'])
+  })
+
   it('sorts by modified time and length, and leaves the input alone', () => {
     const tracks = [track('long', { durationMs: 9, fileModifiedMs: 1 }), track('short', { durationMs: 3, fileModifiedMs: 5 })]
     expect(ids(sortLocalTracks(tracks, 'duration'))).toEqual(['short', 'long'])

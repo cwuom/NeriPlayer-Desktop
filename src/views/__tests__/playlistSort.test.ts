@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   playAll: vi.fn(),
   loadTracks: vi.fn(),
   writeCache: vi.fn(),
+  trackPlays: vi.fn(),
 }))
 const blank = vi.hoisted(() => () => ({ default: { render: () => null } }))
 
@@ -24,6 +25,7 @@ vi.mock('@/stores/player', () => ({
   displayAlbum: (album: string) => album,
   tracePlaybackUi: vi.fn(),
 }))
+vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => ({ trackPlays: mocks.trackPlays }) }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ statusConfirmed: true, netease: { loggedIn: false, accountId: null } }),
 }))
@@ -120,8 +122,10 @@ describe('sorting a NetEase playlist', () => {
     expect(titles()).toEqual(['B', 'C', 'A'])
 
     await choose('library.playlist_sort_added')
+    expect(titles()).toEqual(['B', 'A', 'C'])
+    await choose('library.playlist_sort_oldest')
     expect(titles()).toEqual(['C', 'A', 'B'])
-    await choose('download.sort_descending')
+    await choose('library.playlist_sort_newest')
     expect(titles()).toEqual(['B', 'A', 'C'])
     document.querySelector<HTMLButtonElement>('.play-all-btn')!.click()
     expect(mocks.playAll.mock.calls[0]![0].map((track: TrackInfo) => track.title)).toEqual(['B', 'A', 'C'])
@@ -144,6 +148,38 @@ describe('sorting a NetEase playlist', () => {
 })
 
 describe('sorting a local playlist', () => {
+  it('shows on every song what the playlist is sorted by', async () => {
+    const day = new Date(2026, 11, 24, 8).getTime()
+    mocks.loadTracks.mockResolvedValue(['B', 'C', 'A'].map((title, index) => ({
+      id: `local:${title}`, title, artist: '', album: '', durationMs: 1, coverUrl: '', audioUrl: '', addedAt: index ? day : 0,
+    })))
+    mocks.trackPlays.mockResolvedValue([
+      { playCount: 2, totalListenMs: 90_000, lastPlayedAt: Date.now() }, null, { playCount: 5, totalListenMs: 30_000, lastPlayedAt: day },
+    ])
+    const details = () => [...document.querySelectorAll('.track-sort-detail')].map(detail => detail.textContent)
+    await open((await import('../LocalPlaylistView.vue')).default, '13')
+    expect(details()).toEqual([])
+
+    await choose('library.playlist_sort_plays')
+    expect(titles()).toEqual(['A', 'B', 'C'])
+    expect(details()).toEqual(['stats.times', 'stats.times', 'library.playlist_sort_never_played'])
+
+    await choose('library.playlist_sort_listened')
+    expect(titles()).toEqual(['B', 'A', 'C'])
+    expect(details()).toEqual(['stats.duration_m', 'stats.duration_s', 'library.playlist_sort_never_played'])
+
+    await choose('library.playlist_sort_played')
+    expect(details()).toEqual(['recent.just_now', new Date(day).toLocaleDateString('en'), 'library.playlist_sort_never_played'])
+
+    await choose('library.playlist_sort_added')
+    expect(titles()).toEqual(['C', 'A', 'B'])
+    expect(details()).toEqual([new Date(day).toLocaleDateString('en'), new Date(day).toLocaleDateString('en'), ''])
+    expect(document.querySelector<HTMLElement>('.track-sort-detail')!.title).not.toBe('')
+
+    await choose('library.local_sort_title')
+    expect(details()).toEqual([])
+  })
+
   it('locks dragging until the playlist is back in its own order', async () => {
     mocks.loadTracks.mockResolvedValue(['B', 'C', 'A'].map(title => ({
       id: `local:${title}`, title, artist: '', album: '', durationMs: 1, coverUrl: '', audioUrl: '',

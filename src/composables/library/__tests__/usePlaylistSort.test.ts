@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import type { TrackInfo } from '@/types/track'
+import { flushPromises } from '@/stores/__tests__/storeTestUtils'
 import { installMemoryStorage } from '@/utils/__tests__/memoryStorage'
 import { usePlaylistSort } from '../usePlaylistSort'
+
+const mocks = vi.hoisted(() => ({ trackPlays: vi.fn() }))
+vi.mock('@/stores/playbackStats', () => ({ usePlaybackStatsStore: () => ({ trackPlays: mocks.trackPlays }) }))
 
 const STORAGE_KEY = 'neri:playlist-sort'
 const song = (title: string, extra: Partial<TrackInfo> = {}): TrackInfo => ({
@@ -10,7 +14,12 @@ const song = (title: string, extra: Partial<TrackInfo> = {}): TrackInfo => ({
 })
 const titles = (tracks: TrackInfo[]) => tracks.map(track => track.title)
 
-beforeEach(() => void installMemoryStorage())
+const plays = (playCount: number) => ({ playCount, totalListenMs: playCount * 1000, lastPlayedAt: playCount })
+
+beforeEach(() => {
+  mocks.trackPlays.mockReset()
+  installMemoryStorage()
+})
 afterEach(() => vi.unstubAllGlobals())
 
 describe('playlist sort', () => {
@@ -88,5 +97,66 @@ describe('playlist sort', () => {
     expect(kept).toHaveLength(300)
     expect(kept).toContain('local:new')
     expect(kept).not.toContain('local:0')
+  })
+
+  it('starts with the newest and the most, and keeps the direction when picked again', () => {
+    mocks.trackPlays.mockResolvedValue([])
+    const sort = usePlaylistSort('local:1')
+    sort.apply(ref([song('a', { addedAt: 1 })]))
+    for (const [by, descending] of [['added', true], ['title', false], ['plays', true], ['duration', false]] as const) {
+      sort.sortBy(by)
+      expect([sort.by, sort.descending]).toEqual([by, descending])
+    }
+    sort.setDescending(true)
+    sort.sortBy('duration')
+    expect(sort.descending).toBe(true)
+  })
+
+  it('reads the plays only when needed, and only for new songs as the playlist loads', async () => {
+    mocks.trackPlays.mockImplementation(async (tracks: TrackInfo[]) => tracks.map(({ title }) => (title === 'never' ? null : plays(title.length))))
+    const source = ref([song('xx'), song('never'), song('xxxx')])
+    const sort = usePlaylistSort('local:1')
+    const shown = sort.apply(source)
+    expect(mocks.trackPlays).not.toHaveBeenCalled()
+
+    sort.sortBy('plays')
+    await flushPromises()
+    expect(titles(shown.value)).toEqual(['xxxx', 'xx', 'never'])
+    expect(sort.playsOf(source.value[1]!)).toBeNull()
+
+    const more = song('xxx')
+    expect(sort.playsOf(more)).toBeUndefined()
+    source.value = [...source.value, more]
+    await flushPromises()
+    expect(titles(mocks.trackPlays.mock.lastCall![0])).toEqual(['xxx'])
+    expect(titles(shown.value)).toEqual(['xxxx', 'xxx', 'xx', 'never'])
+
+    sort.sortBy('played')
+    await flushPromises()
+    expect(mocks.trackPlays.mock.lastCall![0]).toHaveLength(4)
+    expect(mocks.trackPlays).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the playlist order when the plays cannot be read, and ignores answers that come too late', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const source = ref([song('b'), song('a')])
+    const sort = usePlaylistSort('local:1')
+    const shown = sort.apply(source)
+    mocks.trackPlays.mockRejectedValueOnce(new Error('busy'))
+    sort.sortBy('plays')
+    await flushPromises()
+    expect(titles(shown.value)).toEqual(['b', 'a'])
+    expect(sort.playsOf(source.value[0]!)).toBeUndefined()
+
+    let answerLate = (_: unknown) => {}
+    mocks.trackPlays.mockReturnValueOnce(new Promise((resolve) => { answerLate = resolve }))
+    sort.sortBy('listened')
+    await flushPromises()
+    mocks.trackPlays.mockResolvedValueOnce([plays(1), plays(2)])
+    sort.sortBy('played')
+    await flushPromises()
+    answerLate([plays(9), plays(1)])
+    await flushPromises()
+    expect(titles(shown.value)).toEqual(['a', 'b'])
   })
 })

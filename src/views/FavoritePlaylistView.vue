@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { normalizeTrack, usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
 import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
+import PlaylistSortDetail from '@/components/library/PlaylistSortDetail.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
@@ -232,6 +233,7 @@ onMounted(load)
             <div class="track-title">{{ track.title }}</div>
             <div class="track-meta">{{ track.artist }}</div>
           </div>
+          <PlaylistSortDetail :sort="playlistSort" :track="track" />
           <div class="track-duration">{{ formatDuration(track.durationMs) }}</div>
         </div>
       </div>
