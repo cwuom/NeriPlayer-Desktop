@@ -1088,7 +1088,8 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: -6px 0 18px;
+  margin-top: -6px;
+  margin-bottom: 18px;
 }
 
 .kind-chip {

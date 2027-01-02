@@ -38,7 +38,9 @@
   gap: 2px;
   width: fit-content;
   max-width: 100%;
-  margin: 0 0 20px !important;
+  /* 宽度随内容，左右 auto 会把它挤到中间；左边距跟着 1480px 内容列走，与标题对齐 */
+  margin-left: max(0px, calc((100% - 1480px) / 2));
+  margin-bottom: 20px;
   padding: 3px;
   overflow-x: auto;
   scrollbar-width: none;
