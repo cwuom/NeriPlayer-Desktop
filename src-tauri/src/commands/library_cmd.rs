@@ -1101,7 +1101,8 @@ mod tests {
             (after[0].0.as_str(), after[1].0.as_str()),
             ("netease:6", "netease:5")
         );
-        assert!(after[1].1 as u64 >= before);
+        assert!(after[0].1 as u64 >= before);
+        assert_eq!(after[1].1, after[0].1 - 1);
         assert_eq!(after[2..], expected);
     }
 
