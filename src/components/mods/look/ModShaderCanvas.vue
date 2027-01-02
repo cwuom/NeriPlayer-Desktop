@@ -57,7 +57,7 @@ function fail(error: unknown): void {
 
 function create(element: HTMLCanvasElement): ShaderPlayer | null {
   const shader = translateShader(props.effect.effect.shader)
-  gl = element.getContext('webgl', { alpha: true, antialias: false, premultipliedAlpha: true })
+  gl = element.getContext('webgl', { alpha: true, antialias: false, depth: false, premultipliedAlpha: true })
   if (!gl) return null
   if (shader.children.some(child => child === SPECTRUM || child === WAVEFORM)) {
     look.mention(props.effect.modId, 'spectrum and waveform are estimated from the loudness on computers')

@@ -4,6 +4,7 @@ import { hyperBackgroundVertexShader, hyperBackgroundFragmentShader } from '@/sh
 import { afterPageLeaves } from '@/modules/layout/afterPageLeaves'
 import { createLogger } from '@/utils/logger'
 import { cancelFrame, scheduleFrame } from '@/utils/frameLoop'
+import { createFrameBudget } from '@/utils/motion/frameBudget'
 
 const log = createLogger('hyper-background')
 
@@ -81,7 +82,7 @@ const QUALITY_FPS_TIERS = [60, 30, 20]
 let scaleTier = 0
 let fpsTier = 0
 let lastQualityCheckAt = 0
-let nextRenderAt = 0
+const budget = createFrameBudget()
 let lastTickAt = 0
 let avgFrameInterval = 0
 let healthyChecks = 0
@@ -240,7 +241,8 @@ function initGL() {
   if (!canvas.value) return
   // 着色器输出的就是预乘颜色（rgb * a），上下文也按预乘声明；以前声明为非预乘，
   // 合成器会多走一条非预乘转换路径，部分驱动在这条路径上首帧异常
-  gl = canvas.value.getContext('webgl', { alpha: true, antialias: false, premultipliedAlpha: true })
+  // 只画一个铺满的四边形，用不到默认附带的深度缓冲
+  gl = canvas.value.getContext('webgl', { alpha: true, antialias: false, depth: false, premultipliedAlpha: true })
   if (!gl) { log.error('WebGL not supported'); return }
 
   // 诊断：记录实际 GL 渲染器，软件渲染（llvmpipe 等）直接预降档
@@ -313,7 +315,7 @@ function initGL() {
   targetSaturate = props.saturateOffset
 
   lastFrameMs = performance.now()
-  nextRenderAt = 0
+  budget.reset()
   render()
 }
 
@@ -342,11 +344,8 @@ function render(nowMs = performance.now()) {
   sampleFrameInterval(nowMs)
   adjustQuality(nowMs)
 
-  // 每档都遵守渲染预算，避免高刷屏重复绘制；累积截止时间保留余量，避免 144Hz 被量化成 48fps
-  // 留 2ms 余量吸收 vsync 抖动，否则 30fps 档会被量化成 20fps
-  const qualityFps = QUALITY_FPS_TIERS[fpsTier]
-  const qualityIntervalMs = 1000 / qualityFps
-  if (nowMs < nextRenderAt - 2) {
+  // 每档都遵守渲染预算，避免高刷屏重复绘制
+  if (!budget.isDue(nowMs)) {
     animFrame = scheduleFrame(render)
     return
   }
@@ -428,9 +427,7 @@ function render(nowMs = performance.now()) {
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(reveal)
     else reveal()
   }
-  nextRenderAt = nextRenderAt > 0 && nowMs - nextRenderAt < qualityIntervalMs
-    ? nextRenderAt + qualityIntervalMs
-    : nowMs + qualityIntervalMs
+  budget.spend(nowMs, 1000 / QUALITY_FPS_TIERS[fpsTier])
 
   const settled = !transitioning
     && smoothLevel < SETTLED_EPSILON
@@ -448,7 +445,7 @@ function wake() {
   // 重置帧时钟，避免 dt 巨大导致平滑量跳变
   lastFrameMs = performance.now()
   lastTickAt = 0
-  nextRenderAt = 0
+  budget.reset()
   animFrame = scheduleFrame(render)
 }
 

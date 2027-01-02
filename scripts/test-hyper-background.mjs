@@ -10,6 +10,8 @@ const compile = source => ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
 const componentCode = compile(script.content)
+const frameBudget = {}
+new Function('exports', compile(await readFile(new URL('../src/utils/motion/frameBudget.ts', import.meta.url), 'utf8')))(frameBudget)
 const frameLoopCode = compile(await readFile(new URL('../src/utils/frameLoop.ts', import.meta.url), 'utf8'))
 const renderer = vue.createRenderer({
   createElement: type => ({ type, children: [] }), createText: text => ({ text }),
@@ -81,6 +83,7 @@ function mount(overrides = {}, { hidden = false, dpr = 1, softwareRenderer = fal
   const dependencies = {
     vue,
     '@/utils/frameLoop': frameLoop,
+    '@/utils/motion/frameBudget': frameBudget,
     '@/modules/layout/afterPageLeaves': { afterPageLeaves: release => release() },
     '@/utils/logger': { createLogger: () => ({ info: noop, warn: noop, error: noop }) },
     '@/shaders/hyperBackground': { hyperBackgroundVertexShader: '', hyperBackgroundFragmentShader: '' },
