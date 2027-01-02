@@ -231,7 +231,7 @@ mod tests {
     use std::path::Path;
 
     const WAV: &[u8] =
-        include_bytes!("../../../neri-playback/src/fixtures/ffmpeg/pcm-s16-stereo-0.5s.wav");
+        include_bytes!("../../../../neri-playback/src/fixtures/ffmpeg/pcm-s16-stereo-0.5s.wav");
 
     fn encode(encoding: &'static Encoding, text: &str) -> Vec<u8> {
         let (bytes, _, had_errors) = encoding.encode(text);
