@@ -67,6 +67,7 @@ let lineSizes = new LineSizes<DomLyricPlayer['currentLyricGroups'][number]>()
 let rafId = 0
 let layoutFrameId = 0
 let layoutSyncToken = 0
+let fontCheckTimer: ReturnType<typeof setTimeout> | undefined
 let lastFrameAt = 0
 let lastSyncedTime = Number.NaN
 let lastFeedAt = 0
@@ -84,6 +85,7 @@ const AMLL_WORD_FADE_WIDTH = 0.5
 const LAYOUT_SETTLE_PASSES = 4
 const LAYOUT_SETTLE_MAX_PASSES = 8
 const SIZE_EPSILON = 0.5
+const FONT_CHECK_INTERVAL_MS = 100
 // 覆盖 AMLL 弹簧（posY/scale）从任意位移收敛所需的时长
 const IDLE_FRAME_GRACE_MS = 2500
 const WAKE_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const
@@ -571,6 +573,8 @@ function cancelLayoutSync(): void {
   if (layoutFrameId) cancelAnimationFrame(layoutFrameId)
   layoutFrameId = 0
   layoutSyncToken += 1
+  clearTimeout(fontCheckTimer)
+  fontCheckTimer = undefined
 }
 
 function syncPlayerElementSize(): boolean {
@@ -648,14 +652,17 @@ function finishLayoutSync(token: number): void {
   isLayoutReady.value = true
 }
 
-function scheduleFontReadyLayout(token: number): void {
-  const fonts = document.fonts
-  if (!fonts || fonts.status === 'loaded') return
+// 字体按片加载，打开歌词时常有新的片还没到。这时不能等 document.fonts.ready：WebKitGTK 又开始加载字体后，
+// status 变回 loading，ready 却还是早已兑现的那一个，等到的回调再排版、再等，微任务接连不断，页面就此卡死。
+// 它也不派发 loadingdone，所以隔一会儿看一次 status。已经在等就接着等，字体在几轮排版之间到齐时也不会漏掉
+function scheduleFontReadyLayout(): void {
+  if (fontCheckTimer || !document.fonts || document.fonts.status === 'loaded') return
 
-  void fonts.ready.then(() => {
-    if (!lyricPlayer || token !== layoutSyncToken) return
-    scheduleLayoutSync(false, true)
-  })
+  fontCheckTimer = setTimeout(() => {
+    fontCheckTimer = undefined
+    if (document.fonts.status === 'loaded') scheduleLayoutSync(false, true)
+    else scheduleFontReadyLayout()
+  }, FONT_CHECK_INTERVAL_MS)
 }
 
 function onFontsLoaded(): void {
@@ -684,17 +691,15 @@ function scheduleLayoutSync(hide = false, refreshMasks = false): void {
         pass < LAYOUT_SETTLE_PASSES ||
         (!hasPlayerSize && pass < LAYOUT_SETTLE_MAX_PASSES)
 
-      if (needsMorePasses) {
-        runPass()
-        return
-      }
-
-      finishLayoutSync(token)
+      if (needsMorePasses) runPass()
+      else finishLayoutSync(token)
+      // 排版时才用到的字体这时才开始加载
+      scheduleFontReadyLayout()
     })
   }
 
   runPass()
-  scheduleFontReadyLayout(token)
+  scheduleFontReadyLayout()
 }
 
 function startResizeObserver(): void {
