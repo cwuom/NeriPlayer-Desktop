@@ -227,6 +227,41 @@ await test('fonts still loading behind a settled ready promise never starve the 
   } finally { if (!r.player.disposed) r.stop() }
 })
 
+for (const [name, loadedAfterPass] of [['after the layout settles', Infinity], ['between layout passes', 2]]) {
+  await test(`fonts first requested by the layout itself refresh the lyrics when they load ${name}`, async () => {
+    // 排版时才用到的字体分片在帧回调里开始加载，WebKitGTK 不派发 loadingdone
+    const r = await mount({ isPlaying: false, currentTimeMs: 5400 })
+    const { fonts } = r.document
+    let maskRefreshes = 0
+    const group = {
+      element: { parentElement: r.host, clientWidth: 600, clientHeight: 80 },
+      onLineSizeChange() { maskRefreshes++ },
+    }
+    r.player.currentLyricGroups = [group]
+    r.player.lyricGroupSize.set(group, [600, 80])
+    try {
+      r.settings.lyricFontFamily = 'KaiTi'
+      await vue.nextTick()
+      assert.equal(fonts.status, 'loaded', 'nothing is loading when the layout is scheduled')
+      const calcLayout = r.player.calcLayout
+      r.player.calcLayout = function () {
+        fonts.status = 'loading'
+        r.player.calcLayout = calcLayout
+        return calcLayout.call(this)
+      }
+      for (let pass = 1; pass <= 6; pass++) {
+        r.frame()
+        if (pass === loadedAfterPass) fonts.status = 'loaded'
+      }
+      const refreshes = maskRefreshes
+      fonts.status = 'loaded'
+      await new Promise(resolve => setTimeout(resolve, 150))
+      for (let index = 0; index < 6; index++) r.frame()
+      assert.ok(maskRefreshes > refreshes, 'the loaded fonts must refresh the word masks')
+    } finally { r.stop() }
+  })
+}
+
 await test('visible restoration seeks even when the background watcher already consumed the current time', async () => {
   const r = await mount()
   try {
