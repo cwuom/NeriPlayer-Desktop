@@ -305,6 +305,58 @@ fn the_audible_track_keeps_its_lyrics_while_the_next_one_loads() {
 }
 
 #[test]
+fn a_track_replaced_between_heartbeats_keeps_the_lyrics_already_received() {
+    let clock = Clock::new();
+    clock.observe("a", 0, playing(0));
+    clock
+        .hub
+        .set_lyrics(lyrics("b", LyricsState::Ready, "[00:01.000]B"));
+    // b 已经装好，心跳还没看到，用户又选了 c
+    clock.hub.set_lyrics(lyrics("c", LyricsState::Loading, ""));
+    clock.observe("b", 200, playing(0));
+    assert_eq!(clock.snapshot()["lyrics"]["spl"], "[00:01.000]B");
+
+    clock.observe("c", 400, playing(0));
+    assert_eq!(clock.snapshot()["lyrics"]["status"], "loading");
+}
+
+#[test]
+fn going_straight_back_to_a_track_keeps_its_lyrics() {
+    let clock = Clock::new();
+    clock.observe("a", 0, playing(0));
+    clock
+        .hub
+        .set_lyrics(lyrics("b", LyricsState::Ready, "[00:01.000]B"));
+    // 心跳还停在 a 时用户已经选回 a，界面不会再推第二次
+    clock
+        .hub
+        .set_lyrics(lyrics("a", LyricsState::Ready, "[00:01.000]A"));
+    clock.observe("b", 200, playing(0));
+    assert_eq!(clock.snapshot()["lyrics"]["spl"], "[00:01.000]B");
+    clock.observe("a", 400, playing(0));
+    assert_eq!(clock.snapshot()["lyrics"]["spl"], "[00:01.000]A");
+}
+
+#[test]
+fn skipping_many_tracks_stays_bounded_and_keeps_the_audible_lyrics() {
+    let clock = Clock::new();
+    clock.observe("a", 0, playing(0));
+    clock
+        .hub
+        .set_lyrics(lyrics("a", LyricsState::Ready, "[00:01.000]A"));
+    for skipped in 0..50 {
+        let id = format!("skipped {skipped}");
+        clock
+            .hub
+            .set_lyrics(lyrics(&id, LyricsState::Ready, "[00:01.000]S"));
+    }
+    assert_eq!(clock.hub.state.lock().lyrics.len(), MAX_KNOWN_LYRICS);
+    assert_eq!(clock.snapshot()["lyrics"]["spl"], "[00:01.000]A");
+    clock.observe("skipped 49", 200, playing(0));
+    assert_eq!(clock.snapshot()["lyrics"]["spl"], "[00:01.000]S");
+}
+
+#[test]
 fn lyrics_pushed_while_stopped_replace_the_ones_kept_for_the_next_track() {
     let clock = Clock::new();
     clock.observe("a", 0, playing(0));

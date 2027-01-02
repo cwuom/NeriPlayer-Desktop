@@ -1,5 +1,6 @@
 //! 当前曲目、播放进度和歌词的最新状态，以及订阅者据以取变化的版本号
 
+use std::collections::VecDeque;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
@@ -16,6 +17,8 @@ const DRIFT_MS: f64 = 250.0;
 const SEEK_MS: f64 = 1000.0;
 /// 协议规定的偏移范围
 const MAX_OFFSET_MS: i64 = 600_000;
+/// 同时记着几首歌的歌词。两次心跳之间最多换几首，多出来的只会是跳过的
+const MAX_KNOWN_LYRICS: usize = 8;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Track {
@@ -109,38 +112,76 @@ impl Current {
     }
 }
 
+struct KnownLyrics {
+    update: LyricsUpdate,
+    /// 已有歌词时又在取更好的版本
+    updating: bool,
+}
+
+impl KnownLyrics {
+    /// 换成同一首歌新推来的内容，返回有没有变化
+    fn replace(&mut self, update: LyricsUpdate) -> bool {
+        // 轻量模式重建页面时会重新取词，取到之前手上这份仍然有效
+        if update.state == LyricsState::Loading && self.update.state == LyricsState::Ready {
+            return !std::mem::replace(&mut self.updating, true);
+        }
+        let was_updating = std::mem::take(&mut self.updating);
+        let different = self.update != update;
+        self.update = update;
+        was_updating || different
+    }
+}
+
 #[derive(Default)]
 struct State {
     current: Option<Current>,
-    lyrics: Option<LyricsUpdate>,
-    /// 界面已选中、原生端还在装载的那首歌的歌词。装载慢或失败时仍在放上一首，不能顶掉它的歌词
-    upcoming: Option<LyricsUpdate>,
-    /// 已有歌词时又在取更好的版本
-    updating: bool,
+    /// 最近推来的歌词，越靠后越新。界面选中的歌比原生端先换，两次心跳之间还可能连换几首，
+    /// 所以各首分开记，放到哪首就用哪首的
+    lyrics: VecDeque<KnownLyrics>,
     track_revision: u64,
     reason: &'static str,
 }
 
 impl State {
-    /// 界面换歌和原生端换歌有先后，歌词对不上当前曲目时不能拿出来
-    fn lyrics(&self) -> Option<&LyricsUpdate> {
-        let track = &self.current.as_ref()?.track;
-        self.lyrics
+    fn is_current(&self, track_id: &str) -> bool {
+        self.current
             .as_ref()
-            .filter(|lyrics| lyrics.track_id == track.id)
+            .is_some_and(|current| current.track.id == track_id)
     }
 
-    fn adopt_upcoming(&mut self) {
-        let Some(current) = &self.current else {
-            return;
-        };
-        if let Some(lyrics) = self
-            .upcoming
-            .take_if(|lyrics| lyrics.track_id == current.track.id)
-        {
-            self.lyrics = Some(lyrics);
-            self.updating = false;
+    /// 正在放的那首的歌词
+    fn lyrics(&self) -> Option<&KnownLyrics> {
+        self.lyrics
+            .iter()
+            .find(|known| self.is_current(&known.update.track_id))
+    }
+
+    /// 记下推来的歌词，返回这首歌的内容有没有变化
+    fn remember(&mut self, update: LyricsUpdate) -> bool {
+        let known = self
+            .lyrics
+            .iter()
+            .position(|known| known.update.track_id == update.track_id)
+            .and_then(|index| self.lyrics.remove(index));
+        if let Some(mut known) = known {
+            let changed = known.replace(update);
+            self.lyrics.push_back(known);
+            return changed;
         }
+        self.lyrics.push_back(KnownLyrics {
+            update,
+            updating: false,
+        });
+        if self.lyrics.len() > MAX_KNOWN_LYRICS {
+            let oldest = self
+                .lyrics
+                .iter()
+                .position(|known| !self.is_current(&known.update.track_id));
+            if let Some(index) = oldest {
+                self.lyrics.remove(index);
+            }
+        }
+        true
     }
 }
 
@@ -209,7 +250,6 @@ impl Hub {
                 });
                 if switched {
                     state.track_revision += 1;
-                    state.adopt_upcoming();
                 }
                 self.bump_revision();
             }
@@ -219,32 +259,8 @@ impl Hub {
     /// 界面推来的歌词；内容没变时不通知
     pub fn set_lyrics(&self, update: LyricsUpdate) {
         let mut state = self.state.lock();
-        if state
-            .current
-            .as_ref()
-            .is_some_and(|current| current.track.id != update.track_id)
-        {
-            state.upcoming = Some(update);
-            return;
-        }
-        state.upcoming = None;
-        let was_shown = state.lyrics().is_some();
-        // 轻量模式重建页面时会重新取词，取到之前手上这份仍然有效
-        let keeps_text = update.state == LyricsState::Loading
-            && state.lyrics.as_ref().is_some_and(|known| {
-                known.track_id == update.track_id && known.state == LyricsState::Ready
-            });
-        let changed = if keeps_text {
-            !std::mem::replace(&mut state.updating, true)
-        } else {
-            let was_updating = std::mem::take(&mut state.updating);
-            let different = state.lyrics.as_ref() != Some(&update);
-            if different {
-                state.lyrics = Some(update);
-            }
-            was_updating || different
-        };
-        if changed && (was_shown || state.lyrics().is_some()) {
+        let audible = state.is_current(&update.track_id);
+        if state.remember(update) && audible {
             // 所有订阅者都会收到新快照，顺便换成准确的进度
             if let Some(current) = &mut state.current {
                 current.announced = current.latest;
@@ -337,7 +353,7 @@ impl Hub {
 
 fn lyrics_view(state: &State) -> Lyrics<'_> {
     let known = state.lyrics();
-    let status = match known.map(|lyrics| lyrics.state) {
+    let status = match known.map(|known| known.update.state) {
         Some(LyricsState::Ready) => "ready",
         Some(LyricsState::Unavailable) => "unavailable",
         Some(LyricsState::Loading) => "loading",
@@ -345,7 +361,10 @@ fn lyrics_view(state: &State) -> Lyrics<'_> {
         None if state.current.is_some() => "loading",
         None => "unavailable",
     };
-    let ready = known.filter(|lyrics| lyrics.state == LyricsState::Ready);
+    let updating = known.is_some_and(|known| known.updating);
+    let ready = known
+        .map(|known| &known.update)
+        .filter(|lyrics| lyrics.state == LyricsState::Ready);
     let text = |pick: fn(&LyricsUpdate) -> &str| ready.map_or("", pick);
     let offset = |pick: fn(&LyricsUpdate) -> i64| {
         ready.map_or(0, |lyrics| {
@@ -357,7 +376,7 @@ fn lyrics_view(state: &State) -> Lyrics<'_> {
     Lyrics {
         available: ready.is_some(),
         status,
-        updating: status == "loading" || (ready.is_some() && state.updating),
+        updating: status == "loading" || (ready.is_some() && updating),
         origin: if ready.is_some() { "host" } else { "" },
         source: text(|lyrics| &lyrics.source),
         source_name: text(|lyrics| &lyrics.source_name),
