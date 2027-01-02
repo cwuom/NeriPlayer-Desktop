@@ -8,6 +8,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import i18n from '@/i18n'
 import { useModsStore } from '@/stores/mods'
 import { useModManageStore } from '@/stores/mods/manage'
+import { modNavigation } from '@/stores/mods/screen/navigation'
 import ModAccountRows from '../login/ModAccountRows.vue'
 import ModLoginHost from '../login/ModLoginHost.vue'
 import ModHaltNotice from '../ModHaltNotice.vue'
@@ -163,6 +164,19 @@ describe('the mods page', () => {
     await until(() => useModsStore().find('com.example.preview')?.muted.length === 1)
     open(t('logs'))
     await until(() => dialogs()[0]?.textContent?.includes('compact = true'))
+  })
+
+  it('opens the pages of a mod from its details, except the hidden ones', async () => {
+    const openPage = vi.fn()
+    modNavigation.value = { openPage, showPlayer: vi.fn(), openModSettings: vi.fn() }
+    await start('/settings?section=mods&mod=com.example.preview')
+    await until(() => page().includes('没有图标的一页'))
+    expect(page()).not.toContain('只给卡片用的一页')
+    open('没有图标的一页')
+    expect(openPage).toHaveBeenCalledWith('com.example.preview', expect.objectContaining({ page: 'plain', params: {} }))
+    await flip(t('permission_page'), false)
+    await until(() => !page().includes('没有图标的一页'))
+    modNavigation.value = null
   })
 
   it('clears data and uninstalls only after asking', async () => {

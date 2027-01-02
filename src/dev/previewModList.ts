@@ -81,7 +81,11 @@ const gallery = previewMod({
     ],
   },
   contributions: {
-    pages: [{ id: 'gallery', title: '画廊', icon: iconOf(GALLERY), description: '全部控件都在这一页', inset: null, hidden: false }],
+    pages: [
+      { id: 'gallery', title: '画廊', icon: iconOf(GALLERY), description: '全部控件都在这一页', inset: null, hidden: false },
+      { id: 'plain', title: '没有图标的一页', icon: null, description: '', inset: null, hidden: false },
+      { id: 'card', title: '只给卡片用的一页', icon: null, description: '', inset: null, hidden: true },
+    ],
     buttons: [
       { id: 'open', place: 'home.top', title: '画廊', icon: iconOf(GALLERY), badge: '3', page: pageOf('gallery') },
       { id: 'player', place: 'player.top', title: '画廊', icon: iconOf(BELL, 1.6), badge: null, page: pageOf('gallery') },

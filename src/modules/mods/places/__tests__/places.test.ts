@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { modOf } from '../../__tests__/fixtures'
 import type { ModCard, ModHomeSpec, ModPageSpec, ModPageTab, ModPermissionId, ModSourceSpec } from '../../types'
 import { pageTarget } from '../../page/reader'
-import { buttonInput, pageSpecOf, placedButtons, placedCards, placedTabs, splitButtons, subjectOf, targetAbout } from '../bars'
+import { buttonInput, listedPages, pageSpecOf, placedButtons, placedCards, placedTabs, splitButtons, subjectOf, targetAbout } from '../bars'
 import { arrangeHome, hidesAll, homeOwner, isRestarting } from '../homes'
 
 const ALL: ModPermissionId[] = ['ui.bar', 'ui.page', 'ui.home', 'source']
@@ -51,6 +51,14 @@ describe('tabs and cards', () => {
     expect(placedTabs([mod], 'library').map(one => one.id)).toEqual(['a'])
     expect(placedCards([mod], 'playlist').map(one => one.id)).toEqual(['b'])
     expect(pageSpecOf(mod, 'p')?.title).toBe('Page p')
+    expect(listedPages(mod)).toEqual([])
+  })
+
+  it('are listed in the details while the mod may have pages', () => {
+    const contributions = { pages: [spec('a'), { ...spec('b'), hidden: true }, spec('c')] }
+    expect(listedPages(modOf({ allowed: ALL, contributions })).map(one => one.id)).toEqual(['a', 'c'])
+    expect(listedPages(modOf({ allowed: ['ui.bar'], contributions }))).toEqual([])
+    expect(listedPages(modOf({ allowed: ALL, contributions, over: { running: false } }))).toEqual([])
   })
 
   it('are at most two cards of a mod', () => {
