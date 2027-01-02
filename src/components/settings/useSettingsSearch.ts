@@ -119,9 +119,9 @@ export function useSettingsSearch(sections: SettingsSections) {
     setTimeout(() => card.classList.remove('search-highlight'), 1800)
   }
 
-  // 分组切换 out-in 过渡：新面板插入布局后立即恢复滚动位置
+  // 分组切换 out-in 过渡：新面板插入布局后立即回到顶部
   // 此时元素已占位但尚未淡入完成，不会产生可见的滚动跳动；
-  // 若在旧面板离场期间恢复，scrollHeight 不足会导致 scrollTop 被截断
+  // 若在旧面板离场期间滚动，正在淡出的旧内容会跳一下
   function onPanelEnter() {
     if (pendingSearchFocus) {
       const target = pendingSearchFocus

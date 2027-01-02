@@ -183,10 +183,11 @@ export function useSettingsSections() {
 
   function selectSettingsSection(id: SettingsSectionId) {
     if (id === activeSettingsSection.value) return
-    rememberSettingsScrollPosition()
+    // 换分区一律从头看起；滚动位置只为离开设置页后再回到同一分区而保留
+    sectionScrollPositions.value = {}
     activeSettingsSection.value = id
     persistSettingsUiState()
-    // 滚动位置恢复改由面板过渡的 onPanelEnter 钩子触发（等新面板插入布局后再恢复）
+    // 归零由面板过渡的 onPanelEnter 钩子触发（等新面板插入布局后再滚动）
   }
 
   function toggleSection(key: string) {
