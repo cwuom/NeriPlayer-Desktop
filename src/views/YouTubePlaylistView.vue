@@ -11,11 +11,14 @@ import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
+import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
+import PlaylistSortDetail from '@/components/library/PlaylistSortDetail.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import { useSelectionActions } from '@/composables/selection/useSelectionActions'
+import { usePlaylistSort } from '@/composables/library/usePlaylistSort'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
@@ -72,10 +75,11 @@ const searchQuery = ref('')
 const loadedTracks = ref<TrackInfo[]>([])
 const contentLabels = ref<Record<string, YouTubeContentLabel>>({})
 const allowedTracks = computed(() => visibleYouTubeTracks(loadedTracks.value, contentLabels.value, settings))
+const playlistSort = usePlaylistSort(`youtube:${String(route.params.browseId || '')}`)
 /** 模组整理过的样子，没有模组要整理时就是原来那一份 */
-const tracks = useShownPlaylist(
+const tracks = playlistSort.apply(useShownPlaylist(
   () => ({ source: 'youtube', id: String(route.params.browseId || ''), title: playlistName.value }), () => allowedTracks.value,
-)
+))
 
 function applyDetailCache(cache: YouTubePlaylistCacheValue) {
   playlistName.value = cache.playlistName
@@ -475,6 +479,7 @@ onMounted(() => {
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
             </button>
+            <PlaylistSortButton :sort="playlistSort" />
             <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
             </button>
@@ -542,6 +547,7 @@ onMounted(() => {
               <div class="track-title">{{ track.title }}</div>
               <div class="track-meta">{{ track.artist }}</div>
             </div>
+            <PlaylistSortDetail :sort="playlistSort" :track="track" />
             <div class="track-duration">{{ formatDuration(displayDurationMs(track)) }}</div>
             <button v-if="!selectionMode" class="track-more" :title="t('player.more_options')" :aria-label="t('player.more_options')" @click.stop="openTrackMenu($event, track)">
               <span class="material-symbols-rounded">more_vert</span>

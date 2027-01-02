@@ -139,6 +139,21 @@ describe('playbackStats store', () => {
       expect(recordedAtRead).toEqual([12_000])
     })
 
+    it('settles the current listen once before reading the plays of a whole playlist', async () => {
+      const stats = usePlaybackStatsStore()
+      stats.attach()
+      await play(track('netease:1'))
+      vi.advanceTimersByTime(12_000)
+      router.on('get_tracks_playback_plays', (args) => {
+        expect(sum('listenedMs')).toBe(12_000)
+        return (args?.tracks as { id: string, duration_ms: number }[]).map(({ id, duration_ms: length }) => (
+          id === 'netease:1' ? { playCount: 1, totalListenMs: length, lastPlayedAt: 5 } : null))
+      })
+
+      expect(await stats.trackPlays([track('netease:2'), track('netease:1')]))
+        .toEqual([null, { playCount: 1, totalListenMs: 200_000, lastPlayedAt: 5 }])
+    })
+
     it('records a short listen without a play when playback pauses', async () => {
       const stats = usePlaybackStatsStore()
       stats.attach()

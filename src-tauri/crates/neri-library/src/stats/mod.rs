@@ -80,6 +80,14 @@ pub struct PlaybackStatsSummary {
 const STAT_RETENTION_DAYS: i64 = 400;
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackPlays {
+    pub play_count: i32,
+    pub total_listen_ms: i64,
+    pub last_played_at: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatsStore {
@@ -495,6 +503,28 @@ impl StatsStore {
             .iter()
             .find(|stat| stat.identity_key == identity_key)
             .filter(|stat| stat.play_count > 0 || stat.total_listen_ms > 0)
+    }
+
+    /// 一批歌的累计，顺序和传入的一致，没听过的为 None。
+    /// 整张歌单逐首调 [`Self::track_total`] 每次都要扫一遍全部统计
+    pub fn track_plays(&self, identity_keys: &[String]) -> Vec<Option<TrackPlays>> {
+        let heard: HashMap<&str, TrackPlays> = self
+            .stats
+            .iter()
+            .filter(|stat| stat.play_count > 0 || stat.total_listen_ms > 0)
+            .map(|stat| {
+                let plays = TrackPlays {
+                    play_count: stat.play_count,
+                    total_listen_ms: stat.total_listen_ms,
+                    last_played_at: stat.last_played_at,
+                };
+                (stat.identity_key.as_str(), plays)
+            })
+            .collect();
+        identity_keys
+            .iter()
+            .map(|key| heard.get(key.as_str()).copied())
+            .collect()
     }
 
     /// 区间聚合
@@ -1101,6 +1131,34 @@ mod tests {
         assert_eq!(total.first_played_at, first);
         assert!(store.track_total("silent").is_none());
         assert!(store.track_total("missing").is_none());
+    }
+
+    #[test]
+    fn track_plays_answers_in_the_order_asked() {
+        let mut store = StatsStore::default();
+        let now = day_start_at(chrono::Utc::now().timestamp_millis()) + 3_600_000;
+        store.record(&session("a", 30_000, 1), "desktop", now - MILLIS_PER_DAY);
+        store.record(&session("b", 45_000, 1), "desktop", now);
+        store.record(&session("b", 5_000, 0), "desktop", now);
+        store.stats.push(SyncTrackStat {
+            identity_key: "silent".into(),
+            ..Default::default()
+        });
+
+        let asked = ["b", "missing", "a", "silent", "b"].map(String::from);
+        let plays = store.track_plays(&asked);
+        let b = Some(TrackPlays {
+            play_count: 1,
+            total_listen_ms: 50_000,
+            last_played_at: now,
+        });
+        let a = Some(TrackPlays {
+            play_count: 1,
+            total_listen_ms: 30_000,
+            last_played_at: now - MILLIS_PER_DAY,
+        });
+        assert_eq!(plays, [b, None, a, None, b]);
+        assert!(store.track_plays(&[]).is_empty());
     }
 
     #[test]

@@ -5,9 +5,11 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
+import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
 import ServerDetailState from '@/components/server/ServerDetailState.vue'
 import ServerSongList from '@/components/server/ServerSongList.vue'
 import { useServerDetail } from '@/components/server/useServerDetail'
+import { usePlaylistSort } from '@/composables/library/usePlaylistSort'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { serverArtistSearchRoute } from '@/modules/server/routes'
 import { filterAndRank, trackSearchTokens } from '@/modules/search/textMatcher'
@@ -29,10 +31,12 @@ const { page, title, coverUrl, fallbackArtist, ready, loading, error, load } = u
 )
 
 const search = ref('')
+// 专辑页没有排序按钮，又可能和歌单同号，键要分开
+const playlistSort = usePlaylistSort(`${props.isPlaylist ? 'server' : 'server-album'}:${String(route.params.profileId)}/${String(route.params.id)}`)
 /** 模组整理过的样子，没有模组要整理时就是原来那一份 */
-const tracks = useShownPlaylist(
+const tracks = playlistSort.apply(useShownPlaylist(
   () => ({ source: 'server', id: `${String(route.params.profileId)}/${String(route.params.id)}`, title: title.value }), () => page.value.songs,
-)
+))
 const filtered = computed(() => filterAndRank(search.value, tracks.value, trackSearchTokens))
 const artist = computed(() => page.value.albums[0]?.artist || fallbackArtist.value)
 const totalDuration = computed(() => {
@@ -86,6 +90,7 @@ const { fabVisible, locate } = useLocateCurrentTrack({
           <button type="button" class="hero-icon-btn" :disabled="!tracks.length" :title="t('player.shuffle_play')" :aria-label="t('player.shuffle_play')" @click="player.shufflePlay(tracks)">
             <span class="material-symbols-rounded">shuffle</span>
           </button>
+          <PlaylistSortButton v-if="isPlaylist" :sort="playlistSort" />
           <button type="button" class="hero-icon-btn" :disabled="!filtered.length" :title="t('common.multi_select')" :aria-label="t('common.multi_select')" @click="songList?.enterSelectionMode()">
             <span class="material-symbols-rounded">checklist</span>
           </button>
@@ -106,6 +111,7 @@ const { fabVisible, locate } = useLocateCurrentTrack({
         :queue="tracks"
         :reset-key="`${String(route.params.id)}:${search}`"
         :hide-album="!isPlaylist"
+        :sort="playlistSort"
       />
     </template>
 

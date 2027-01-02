@@ -661,7 +661,8 @@ function progressWidth(task: ActiveDownloadTask) {
 
 .downloads-view.embedded {
   padding: 0 0 24px;
-  max-width: none;
+  /* 内嵌在音乐库里时与音乐库的内容列同宽，由音乐库负责居中 */
+  max-width: 1480px;
 }
 
 .parallelism-control {
