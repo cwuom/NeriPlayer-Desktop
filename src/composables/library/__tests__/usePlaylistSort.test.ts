@@ -59,9 +59,13 @@ describe('playlist sort', () => {
     const shown = sort.apply(ref([song('old'), song('new')]), track => times.value[track.id])
     expect(sort.options).not.toContain('added')
     expect(sort.by).toBe('default')
+    // 记住的是倒着排，退回默认顺序时不能把整张歌单倒过来
+    expect([sort.descending, sort.active]).toEqual([false, false])
+    expect(titles(shown.value)).toEqual(['old', 'new'])
 
     times.value = { old: 1, new: 2 }
     expect(sort.options).toContain('added')
+    expect(sort.descending).toBe(true)
     expect(titles(shown.value)).toEqual(['new', 'old'])
   })
 

@@ -64,9 +64,10 @@ export function usePlaylistSort(playlistKey: MaybeRefOrGetter<string | null>) {
   const addedAtOf = shallowRef((track: TrackInfo) => track.addedAt)
   const hasAddedTimes = shallowRef<Ref<boolean>>()
   const options = computed(() => PLAYLIST_SORTS.filter(by => by !== 'added' || hasAddedTimes.value?.value))
-  /** 记着按添加时间排、这次却没有时间可用时，按默认顺序显示，记住的选择不丢 */
-  const by = computed(() => (options.value.includes(choice.value.by) ? choice.value.by : 'default'))
-  const descending = computed(() => choice.value.descending)
+  /** 记着按添加时间排、这次却没有时间可用时，按默认顺序显示，方向也不沿用，记住的选择不丢 */
+  const shown = computed<SortChoice>(() => (options.value.includes(choice.value.by) ? choice.value : { by: 'default', descending: false }))
+  const by = computed(() => shown.value.by)
+  const descending = computed(() => shown.value.descending)
   const active = computed(() => by.value !== 'default' || descending.value)
   const { refresh, addMissing, playsOf } = usePlaylistPlays()
 
