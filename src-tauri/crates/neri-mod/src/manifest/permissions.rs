@@ -103,7 +103,9 @@ pub fn hook_permission(hook: &str) -> Option<Permission> {
         "cover.load" | "metadata.load" | "notification.text" => Permission::MetadataModify,
         "history.record" => Permission::HistoryModify,
         "share.text" => Permission::Share,
-        "network.changed" | "power.changed" | "app.visible" | "app.theme" => Permission::Device,
+        "network.changed" | "power.changed" | "app.visible" | "app.theme" | "app.started" => {
+            Permission::Device
+        }
         _ => return None,
     })
 }

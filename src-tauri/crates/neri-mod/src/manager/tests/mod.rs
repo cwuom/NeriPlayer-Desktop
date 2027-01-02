@@ -4,6 +4,7 @@ mod accounts;
 mod broker;
 mod compatibility;
 mod lifecycle;
+mod start;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -21,6 +22,10 @@ use crate::pack::ModPackage;
 use crate::runtime::json::json as raw;
 use crate::runtime::{CallError, Json, Pending};
 use crate::sandbox::LocalLauncher;
+
+/// 应用两次启动的时刻
+pub(super) const STARTED_AT: i64 = 1_000_000;
+pub(super) const REOPENED_AT: i64 = 2_000_000;
 
 type Reply = Result<Value, CallError>;
 
@@ -103,11 +108,12 @@ pub(super) struct World {
     pub(super) directory: TempDir,
 }
 
-fn open(directory: &Path, app: &Arc<App>, vault: &Arc<Memory>, language: &str) -> Arc<Mods> {
+fn open(directory: &Path, app: &Arc<App>, vault: &Arc<Memory>, started_at: i64) -> Arc<Mods> {
     let environment = Environment {
         directory: directory.to_owned(),
         app_version: "1.0.0".to_owned(),
-        language: language.to_owned(),
+        language: "zh".to_owned(),
+        started_at,
         host: app.clone(),
         clients: Arc::new(Offline),
         vault: vault.clone(),
@@ -120,7 +126,7 @@ impl World {
         let directory = tempfile::tempdir().unwrap();
         let (app, vault) = (Arc::<App>::default(), Arc::<Memory>::default());
         Self {
-            mods: open(directory.path(), &app, &vault, "zh"),
+            mods: open(directory.path(), &app, &vault, STARTED_AT),
             app,
             vault,
             directory,
@@ -130,7 +136,7 @@ impl World {
     /// 应用关掉以后重新打开
     pub(super) async fn reopen(&mut self) {
         self.mods.registry.save().unwrap();
-        self.mods = open(self.directory.path(), &self.app, &self.vault, "zh");
+        self.mods = open(self.directory.path(), &self.app, &self.vault, REOPENED_AT);
         self.mods.load("zh").await;
     }
 

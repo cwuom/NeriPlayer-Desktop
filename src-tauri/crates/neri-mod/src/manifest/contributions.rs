@@ -54,6 +54,8 @@ declared! {
         pub icon: Option<ModIcon>,
         pub description: String,
         pub inset: Option<f64>,
+        /// 只给卡片、标签或别的页面用，不列在模组详情里。照样能打开
+        pub hidden: bool,
     }
 }
 

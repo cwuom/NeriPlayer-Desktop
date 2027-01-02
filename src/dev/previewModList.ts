@@ -81,7 +81,7 @@ const gallery = previewMod({
     ],
   },
   contributions: {
-    pages: [{ id: 'gallery', title: '画廊', icon: iconOf(GALLERY), description: '全部控件都在这一页', inset: null }],
+    pages: [{ id: 'gallery', title: '画廊', icon: iconOf(GALLERY), description: '全部控件都在这一页', inset: null, hidden: false }],
     buttons: [
       { id: 'open', place: 'home.top', title: '画廊', icon: iconOf(GALLERY), badge: '3', page: pageOf('gallery') },
       { id: 'player', place: 'player.top', title: '画廊', icon: iconOf(BELL, 1.6), badge: null, page: pageOf('gallery') },

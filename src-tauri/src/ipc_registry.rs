@@ -400,6 +400,7 @@ fn commands() -> Handler {
         mod_cmd::mod_call,
         mod_cmd::mod_tapped,
         mod_cmd::mod_emit,
+        mod_cmd::mod_report_start,
         mod_cmd::mod_tell,
         mod_cmd::mod_abandon,
         mod_cmd::mod_set_busy,

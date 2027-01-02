@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { modOf } from '../../__tests__/fixtures'
 import type { ModCard, ModHomeSpec, ModPageSpec, ModPageTab, ModPermissionId, ModSourceSpec } from '../../types'
 import { pageTarget } from '../../page/reader'
-import { buttonInput, placedButtons, placedCards, placedTabs, splitButtons, subjectOf, targetAbout } from '../bars'
+import { buttonInput, pageSpecOf, placedButtons, placedCards, placedTabs, splitButtons, subjectOf, targetAbout } from '../bars'
 import { arrangeHome, hidesAll, homeOwner, isRestarting } from '../homes'
 
 const ALL: ModPermissionId[] = ['ui.bar', 'ui.page', 'ui.home', 'source']
-const spec = (id: string): ModPageSpec => ({ id, title: `Page ${id}`, icon: null, description: '', inset: null })
+const spec = (id: string): ModPageSpec => ({ id, title: `Page ${id}`, icon: null, description: '', inset: null, hidden: false })
 const tab = (id: string, page: string, over: Partial<ModPageTab> = {}): ModPageTab =>
   ({ id, place: 'library', page: pageTarget(page), title: null, icon: null, source: false, ...over })
 const button = (id: string, page: string | null = null) =>
@@ -43,6 +43,14 @@ describe('tabs and cards', () => {
       .toEqual([['b', 'Page p', true], ['c', 'Mine', false]])
     expect(placedTabs([modOf({ allowed: ['ui.bar', 'ui.page'], contributions })], 'library').some(one => one.source)).toBe(false)
     expect(placedTabs([modOf({ allowed: ['ui.bar'], contributions })], 'library')).toEqual([])
+  })
+
+  it('can show a page that stays out of the details', () => {
+    const contributions = { pages: [{ ...spec('p'), hidden: true }], tabs: [tab('a', 'p')], cards: [card('b', 'p')] }
+    const mod = modOf({ allowed: ALL, contributions })
+    expect(placedTabs([mod], 'library').map(one => one.id)).toEqual(['a'])
+    expect(placedCards([mod], 'playlist').map(one => one.id)).toEqual(['b'])
+    expect(pageSpecOf(mod, 'p')?.title).toBe('Page p')
   })
 
   it('are at most two cards of a mod', () => {

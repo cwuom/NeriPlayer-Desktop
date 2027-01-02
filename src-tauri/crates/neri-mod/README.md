@@ -39,6 +39,7 @@ NeriPlayer 桌面端的模组系统。与 Android 端使用同一套接口和同
 | `network.changed` | 只分 `wifi` 和 `offline` |
 | `output.changed`、`notification.text` 的 `output` | 按输出设备的名字猜，猜不出来是 `other` |
 | `audio.analysis` | 没有高潮的位置，`climaxes` 总是空的 |
+| `ui.page` 的 `hidden` | 照样读取和保存，但模组详情里本来就不列页面，写不写看起来一样 |
 | `server.push`、`server.address` | 不报错，回答没有人在听、端口没有开 |
 | 着色器的 `spectrum`、`waveform` | 按响度和节拍估算 |
 | `playback.resolve` 和音源给的 m3u8 地址 | 放不了，提示用户 |
@@ -95,6 +96,7 @@ what differs on a computer is described in the [user guide](../../../docs/user-g
 | `network.changed` | Only `wifi` and `offline` |
 | `output.changed`, and `output` in `notification.text` | Guessed from the name of the output device, `other` when unsure |
 | `audio.analysis` | No climax positions, `climaxes` is always empty |
+| `hidden` in `ui.page` | Read and stored, but the details of a mod never list pages here, so it looks the same either way |
 | `server.push`, `server.address` | Do not fail; they answer that nobody listens and no port is open |
 | `spectrum` and `waveform` in shaders | Estimated from loudness and beat |
 | m3u8 addresses from `playback.resolve` or a source | Cannot be played, and the user is told |

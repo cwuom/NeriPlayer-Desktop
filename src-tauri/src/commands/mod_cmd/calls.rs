@@ -50,6 +50,13 @@ pub fn mod_emit(hook: String, value: String) -> ModResult<()> {
     Ok(())
 }
 
+/// 模组读好了，应用也用起来了。页面收进托盘后会重建、会再说一遍，只有每次启动的第一遍算数
+#[tauri::command]
+pub fn mod_report_start() -> ModResult<()> {
+    mods()?.report_start();
+    Ok(())
+}
+
 /// 只告诉一个模组，它没在运行就算了
 #[tauri::command]
 pub fn mod_tell(mod_id: String, name: String, value: String) -> ModResult<()> {

@@ -15,13 +15,13 @@ import { playerOperations } from './app/player'
 import { tellPlayerEvents } from './app/events/playerEvents'
 import { radioOperations } from './app/radio'
 import { savedOperations } from './app/saved'
-import { tellStates } from './app/events/stateEvents'
+import { tellStart, tellStates } from './app/events/stateEvents'
 
 const OPERATIONS: readonly ModOperations[] = [
   playerOperations, radioOperations, libraryOperations, savedOperations, platformOperations, historyOperations, downloadOperations,
 ]
 /** 每一样都只在真的有模组订阅时才跟着看，没有人要时只剩一个比较 */
-const FOLLOWERS = [tellPlayerEvents, tellStates, tellLyrics, tellAnalysis, tellLibrary, askWhilePlaying, showModText, correctSongs]
+const FOLLOWERS = [tellStart, tellPlayerEvents, tellStates, tellLyrics, tellAnalysis, tellLibrary, askWhilePlaying, showModText, correctSongs]
 
 /** 主窗口打开时调用一次，返回的函数用来收走 */
 export function installModApp(): () => void {

@@ -17,7 +17,7 @@ function homeMod(id: string, homeTurn: number, whole = false) {
     id, allowed: ['ui.home', 'ui.page'], over: { homeTurn },
     contributions: {
       home: { page: whole ? page : null, order: [], hidden: [] },
-      pages: [{ id: 'start', title: 'Start', icon: null, description: '', inset: null }],
+      pages: [{ id: 'start', title: 'Start', icon: null, description: '', inset: null, hidden: false }],
     },
   })
 }
