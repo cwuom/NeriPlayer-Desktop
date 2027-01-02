@@ -186,6 +186,47 @@ await test('a font that loads after the initial layout triggers another reflow',
   } finally { if (!r.player.disposed) r.stop() }
 })
 
+await test('fonts still loading behind a settled ready promise never starve the page', async () => {
+  // WebKitGTK 2.50：又有字体开始加载时 status 变回 loading，ready 却还是早已兑现的那一个，也不派发 loadingdone。
+  // 读到上限就换成不兑现的 Promise，否则出错时测试进程自己也会卡死
+  const r = await mount({ isPlaying: false, currentTimeMs: 5400 })
+  const { fonts } = r.document
+  const settled = Promise.resolve(fonts)
+  let reads = 0
+  Object.defineProperty(fonts, 'ready', { get: () => (++reads > 50 ? new Promise(() => {}) : settled) })
+  const settle = async () => {
+    await new Promise(resolve => setTimeout(resolve, 150))
+    for (let index = 0; index < 6; index++) r.frame()
+  }
+  try {
+    fonts.status = 'loading'
+    r.settings.lyricFontFamily = 'KaiTi'
+    await vue.nextTick()
+    await settle()
+    assert.ok(reads <= 1, `waiting for fonts must not spin on the ready promise (read ${reads} times)`)
+
+    const layouts = r.player.layouts
+    await settle()
+    assert.equal(r.player.layouts, layouts, 'nothing is laid out again while the fonts are still loading')
+    fonts.status = 'loaded'
+    await settle()
+    assert.ok(r.player.layouts > layouts, 'the loaded fonts must update cached lyric dimensions')
+
+    const settledLayouts = r.player.layouts
+    await settle()
+    assert.equal(r.player.layouts, settledLayouts, 'the wait ends once the fonts are loaded')
+
+    fonts.status = 'loading'
+    r.settings.lyricFontFamily = 'SimSun'
+    await vue.nextTick()
+    r.stop()
+    fonts.status = 'loaded'
+    const unmounted = r.player.layouts
+    await settle()
+    assert.equal(r.player.layouts, unmounted, 'unmounting cancels the wait')
+  } finally { if (!r.player.disposed) r.stop() }
+})
+
 await test('visible restoration seeks even when the background watcher already consumed the current time', async () => {
   const r = await mount()
   try {
