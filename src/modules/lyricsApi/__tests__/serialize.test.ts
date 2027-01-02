@@ -35,6 +35,34 @@ describe('lyrics handed to other apps', () => {
       .toBe('[00:01.000]<00:01.000>A<00:01.500>B[00:02.000]')
   })
 
+  it('writes where a line without word timing ends when a pause follows', () => {
+    expect(serializeLyrics([
+      { startMs: 1_000, durationMs: 1_000, text: '字幕', translation: 'Cue', words: [] },
+      { startMs: 20_000, durationMs: 2_000, text: '下一句', words: [] },
+    ])).toBe('[00:01.000]<00:01.000>字幕[00:02.000]\n[00:01.000]Cue\n[00:20.000]<00:20.000>下一句[00:22.000]')
+  })
+
+  it('takes an empty row as the end of the line before it', () => {
+    expect(serializeLyrics([
+      { startMs: 1_000, durationMs: 2_000, text: 'A', words: [] }, { startMs: 3_000, durationMs: 7_000, text: '', words: [] },
+      { startMs: 10_000, text: 'B', words: [] },
+    ])).toBe('[00:01.000]<00:01.000>A[00:03.000]\n[00:10.000]B')
+  })
+
+  it('leaves lines that run into the next one as plain LRC', () => {
+    expect(serializeLyrics([
+      { startMs: 1_000, durationMs: 1_000, text: 'A', words: [] }, { startMs: 2_000, durationMs: 9_000, text: 'B', words: [] },
+      { startMs: 3_000, text: 'C', words: [] },
+    ])).toBe('[00:01.000]A\n[00:02.000]B\n[00:03.000]C')
+  })
+
+  it('ends a bilingual pair once and keeps its second row a translation', () => {
+    expect(serializeLyrics([
+      { startMs: 1_000, durationMs: 0, text: '第一句', words: [] }, { startMs: 1_000, durationMs: 2_000, text: 'First', words: [] },
+      { startMs: 9_000, text: '第二句', words: [] },
+    ])).toBe('[00:01.000]<00:01.000>第一句[00:03.000]\n[00:01.000]First\n[00:09.000]第二句')
+  })
+
   it('keeps the two rows of a bilingual LRC file together', () => {
     expect(serializeLyrics([
       { startMs: 1_000, text: '第一句', words: [] }, { startMs: 1_000, text: 'First line', words: [] },

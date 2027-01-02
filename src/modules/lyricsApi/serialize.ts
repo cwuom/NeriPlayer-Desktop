@@ -1,8 +1,8 @@
-// 把当前歌词写成其他桌面歌词软件能读的文本：逐行是普通 LRC，逐字是 <时间> 扩展 LRC，
+// 把当前歌词写成其他桌面歌词软件能读的文本：逐行是普通 LRC，逐字和后面有停顿的行是 <时间> 扩展 LRC，
 // 译文另起一行、沿用同一个行首时间。音译不写：同一时间的第二行会被当成译文
 import type { LyricLine, LyricWord } from '@/types/track'
 
-type Line = Pick<LyricLine, 'startMs' | 'text' | 'translation'> & { words?: LyricLine['words'] }
+type Line = Pick<LyricLine, 'startMs' | 'text' | 'translation'> & Partial<Pick<LyricLine, 'words' | 'durationMs'>>
 
 const EMBEDDED_TIMESTAMP = /[[<]\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?[\]>]/g
 
@@ -29,9 +29,25 @@ function pauseBefore(word: LyricWord, previous: LyricWord | undefined): string {
   return end > previous.startMs && end < word.startMs ? `<${timestamp(end)}>` : ''
 }
 
-function lineBody(line: Line): string {
+/** 这一句唱完到下一句之间有停顿时，它在哪里结束；首尾相接时为空。最后一句总是写，否则对方会一直唱到曲终。
+ *  双语 LRC 的两行同时开始，时长可能只记在其中一行上 */
+function endBeforePause(lines: readonly Line[], index: number): number | null {
+  const { startMs } = lines[index]
+  let end = startMs
+  let next = index
+  while (lines[next]?.startMs === startMs) end = Math.max(end, startMs + (lines[next++].durationMs || 0))
+  return end > startMs && !(lines[next]?.startMs <= end) ? end : null
+}
+
+/** 普通 LRC 写不了结束时间，有停顿时把整句写成一个字 */
+function plainBody(text: string, startMs: number, endMs: number | null): string {
+  if (!text || endMs === null || endMs <= startMs) return text
+  return `<${timestamp(startMs)}>${text}[${timestamp(endMs)}]`
+}
+
+function lineBody(line: Line, startMs: number, endMs: number | null): string {
   const words = (line.words ?? []).filter(word => word.text)
-  if (!words.length) return plainText(line.text).trim()
+  if (!words.length) return plainBody(plainText(line.text).trim(), startMs, endMs)
   const timed = words.map((word, index) =>
     `${pauseBefore(word, words[index - 1])}<${timestamp(word.startMs)}>${plainText(word.text)}`).join('')
   return `${timed}[${timestamp(endOf(words[words.length - 1]))}]`
@@ -50,7 +66,8 @@ export function serializeLyrics(lines: readonly Line[]): string {
   const rows: string[] = []
   let previousStart = -1
   let previousLineStart = Number.NaN
-  for (const line of lines.filter(hasText)) {
+  const shown = lines.filter(hasText)
+  for (const [index, line] of shown.entries()) {
     const lineStart = Math.round(line.startMs) || 0
     // 译文保留相同时间对方才认得出；逐字的对唱错开 1 ms，免得也被当成译文
     const shared = isPlain(line) && lineStart === previousLineStart
@@ -58,7 +75,8 @@ export function serializeLyrics(lines: readonly Line[]): string {
     previousStart = startMs
     previousLineStart = lineStart
     const start = `[${timestamp(startMs)}]`
-    rows.push(`${start}${lineBody(line)}`)
+    // 译文行带上时间标记就不再被当成译文
+    rows.push(`${start}${lineBody(line, startMs, shared ? null : endBeforePause(shown, index))}`)
     const translation = plainText(line.translation ?? '').trim()
     if (translation) rows.push(`${start}${translation}`)
   }

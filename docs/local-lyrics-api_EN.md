@@ -64,7 +64,7 @@ Example snapshot:
 ## Values in NeriPlayer
 
 - `track` comes from the same data as the system media session (Windows media controls, macOS Now Playing, Linux MPRIS), so the two can be matched by title, artist, and duration. When you change tracks, the media controls show the new one at once. The API keeps reporting the previous track until the new one has loaded.
-- `lyrics.spl` is plain LRC, with `<time>` marks for word timing. When there is a pause between two words, an extra mark gives the end of the first one. A translation follows its line with the same line time. Angle brackets in the text are replaced with full-width ones so they can't be mistaken for marks.
+- `lyrics.spl` is plain LRC, with `<time>` marks for word timing. When there is a pause between two words, an extra mark gives the end of the first one. A line without word timing is written as a single word when a pause follows it or it is the last line, so that its end is known. A translation follows its line with the same line time. Angle brackets in the text are replaced with full-width ones so they can't be mistaken for marks.
 - Romanization is not provided, and `lyrics.ttml` is always empty.
 - A positive `lyrics.offsetMs` delays the lyrics, the opposite of the offset shown in NeriPlayer. It is not applied to `spl`; apply it once.
 - `lyrics.status` is only `ready`, `loading`, or `unavailable`; `playback.state` is only `playing`, `paused`, or `stopped`.
