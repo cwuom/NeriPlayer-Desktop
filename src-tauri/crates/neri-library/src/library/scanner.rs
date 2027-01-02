@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
 
+mod riff_info;
+
 const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "wav", "m4a", "m4b", "aac", "opus", "wma", "webm", "eac3",
 ];
@@ -430,7 +432,7 @@ pub(crate) fn read_tagged_file(path: &Path) -> AppResult<lofty::file::TaggedFile
         let fallback = if is_ape_tag_error(&error) {
             read_ignoring_ape_tags(path).map(Some)
         } else {
-            super::riff_info::read_wav_with_legacy_info(path)
+            riff_info::read_wav_with_legacy_info(path)
         };
         match fallback {
             Ok(Some(tagged)) => return Ok(tagged),
