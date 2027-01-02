@@ -92,7 +92,14 @@
 /* 环境光：纯 radial 渐变，禁止 filter:blur（滤镜矩形盒会在窗角露出方框） */
 .np-ambient-glow {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  /* WebKit 会给它单独一张和窗口一样大的画布；渐变没有细节，按四分之一画好再放大，画布只要十六分之一。
+     多出的 1px 防止窗口尺寸除不尽时右边和下边露出一条没上色的缝，由外壳裁掉 */
+  width: calc(25% + 1px);
+  height: calc(25% + 1px);
+  transform: scale(4);
+  transform-origin: 0 0;
   z-index: 1;
   pointer-events: none;
   overflow: hidden;
@@ -201,10 +208,8 @@
   .material-symbols-rounded { font-size: 28px; }
 }
 
-/* 双栏主体：五五分 */
+/* 双栏主体：五五分。层级写在左右两栏上而不是这里，否则 WebKit 会为它多留一张和窗口一样大的画布 */
 .np-body {
-  position: relative;
-  z-index: 2;
   flex: 1;
   display: flex;
   padding: 0 0 16px;
@@ -280,6 +285,9 @@
 }
 
 .np-left {
+  position: relative;
+  /* 比右栏高：左栏的弹出面板会盖到歌词上 */
+  z-index: 2;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -307,6 +315,7 @@
 
 .np-right {
   position: relative;
+  z-index: 1;
   flex: 1;
   min-width: 0;
   background: transparent;
