@@ -259,6 +259,43 @@ fn never_shows_lyrics_of_another_track() {
 }
 
 #[test]
+fn the_audible_track_keeps_its_lyrics_while_the_next_one_loads() {
+    let clock = Clock::new();
+    clock.observe("a", 0, playing(0));
+    clock
+        .hub
+        .set_lyrics(lyrics("a", LyricsState::Ready, "[00:01.000]A"));
+    let before = clock.version();
+    clock.hub.set_lyrics(lyrics("b", LyricsState::Loading, ""));
+    clock
+        .hub
+        .set_lyrics(lyrics("b", LyricsState::Ready, "[00:01.000]B"));
+    clock.observe("a", 200, playing(200));
+    assert_eq!(clock.version(), before);
+    assert_eq!(clock.snapshot()["lyrics"]["spl"], "[00:01.000]A");
+
+    clock.observe("b", 400, playing(0));
+    let switched = clock.snapshot()["lyrics"].clone();
+    assert_eq!(switched["spl"], "[00:01.000]B");
+    assert_eq!(switched["updating"], false);
+}
+
+#[test]
+fn lyrics_pushed_while_stopped_replace_the_ones_kept_for_the_next_track() {
+    let clock = Clock::new();
+    clock.observe("a", 0, playing(0));
+    clock
+        .hub
+        .set_lyrics(lyrics("b", LyricsState::Ready, "[00:01.000]old"));
+    clock.stop();
+    clock
+        .hub
+        .set_lyrics(lyrics("b", LyricsState::Ready, "[00:01.000]new"));
+    clock.observe("b", 400, playing(0));
+    assert_eq!(clock.snapshot()["lyrics"]["spl"], "[00:01.000]new");
+}
+
+#[test]
 fn reloading_keeps_the_known_text() {
     let clock = Clock::new();
     clock.observe("a", 0, playing(0));

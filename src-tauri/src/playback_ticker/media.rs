@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use neri_lyrics_api::Track;
+use neri_lyrics_api::{PlaybackSample, Track};
 use neri_playback::media_session::{
     MediaAction, MediaSessionController, PlaybackProgress, TrackMetadata,
 };
@@ -61,6 +61,41 @@ impl MediaSync {
         if let Some(session) = &self.session {
             session.stop();
         }
+    }
+}
+
+/// 界面一选歌就推来新曲目，原生端装载好之前放的仍是上一首。
+/// 歌词接口要让曲目和进度属于同一首歌，装载期间继续报告上一首；装载失败时也一样
+#[derive(Default)]
+pub(super) struct AudibleTrack {
+    shown: Option<MediaMetadataMirror>,
+    position_ms: u64,
+}
+
+impl AudibleTrack {
+    /// `loaded` 表示引擎装着的就是最新请求的那首
+    pub fn observe(
+        &mut self,
+        published: Option<MediaMetadataMirror>,
+        loaded: bool,
+        sample: PlaybackSample,
+    ) -> Option<(&MediaMetadataMirror, PlaybackSample)> {
+        let moved =
+            std::mem::replace(&mut self.position_ms, sample.position_ms) != sample.position_ms;
+        let id = |meta: &Option<MediaMetadataMirror>| meta.as_ref().map(|meta| meta.id.clone());
+        // 同一首歌改了显示的文字，不用等重新装载
+        if loaded || id(&published) == id(&self.shown) {
+            self.shown = published;
+        }
+        // 不用交叉淡化时上一首已经静音，引擎却仍算在播放，只有位置能看出来
+        let playing = sample.playing && (loaded || moved);
+        self.shown
+            .as_ref()
+            .map(|meta| (meta, PlaybackSample { playing, ..sample }))
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -196,6 +231,83 @@ mod tests {
             (track.id.as_str(), track.title.as_str()),
             ("local:1", "Song")
         );
+    }
+
+    fn mirror(id: &str, title: &str) -> Option<MediaMetadataMirror> {
+        Some(MediaMetadataMirror {
+            id: id.into(),
+            title: title.into(),
+            ..MediaMetadataMirror::default()
+        })
+    }
+
+    fn observed(
+        audible: &mut AudibleTrack,
+        published: Option<MediaMetadataMirror>,
+        loaded: bool,
+        position_ms: u64,
+    ) -> Option<(String, bool)> {
+        let sample = PlaybackSample {
+            playing: true,
+            position_ms,
+            rate: 1.0,
+        };
+        audible
+            .observe(published, loaded, sample)
+            .map(|(meta, sample)| (meta.title.clone(), sample.playing))
+    }
+
+    #[test]
+    fn a_track_is_reported_only_once_its_audio_is_loaded() {
+        let mut audible = AudibleTrack::default();
+        let shown = |title: &str, playing| Some((title.to_owned(), playing));
+        assert_eq!(
+            observed(&mut audible, mirror("a", "A"), true, 9_000),
+            shown("A", true)
+        );
+        // 交叉淡化：上一首还在响，进度仍是它的
+        assert_eq!(
+            observed(&mut audible, mirror("b", "B"), false, 9_200),
+            shown("A", true)
+        );
+        // 装载失败后上一首继续放
+        assert_eq!(
+            observed(&mut audible, mirror("b", "B"), false, 9_400),
+            shown("A", true)
+        );
+        assert_eq!(
+            observed(&mut audible, mirror("b", "B"), true, 0),
+            shown("B", true)
+        );
+    }
+
+    #[test]
+    fn a_silenced_previous_track_is_reported_as_paused() {
+        let mut audible = AudibleTrack::default();
+        observed(&mut audible, mirror("a", "A"), true, 9_000);
+        observed(&mut audible, mirror("b", "B"), false, 9_100);
+        assert_eq!(
+            observed(&mut audible, mirror("b", "B"), false, 9_100),
+            Some(("A".to_owned(), false))
+        );
+    }
+
+    #[test]
+    fn reloading_the_same_track_still_follows_its_text() {
+        let mut audible = AudibleTrack::default();
+        observed(&mut audible, mirror("a", "A"), true, 9_000);
+        assert_eq!(
+            observed(&mut audible, mirror("a", "A2"), false, 9_200),
+            Some(("A2".to_owned(), true))
+        );
+    }
+
+    #[test]
+    fn an_unknown_previous_track_is_not_named_after_the_next_one() {
+        let mut audible = AudibleTrack::default();
+        observed(&mut audible, mirror("a", "A"), true, 9_000);
+        audible.clear();
+        assert_eq!(observed(&mut audible, mirror("b", "B"), false, 9_200), None);
     }
 
     #[test]

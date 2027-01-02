@@ -14,7 +14,7 @@ use neri_playback::player::OutputFormatInfo;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use self::media::MediaSync;
+use self::media::{AudibleTrack, MediaSync};
 use crate::commands::{auth_cmd, tray_cmd};
 use crate::lan::LanService;
 use crate::state::AppState;
@@ -221,6 +221,8 @@ fn is_near_end(position_ms: u64, duration_ms: u64, speed: f32) -> bool {
 struct Ticker {
     app: AppHandle,
     media: MediaSync,
+    /// 歌词接口报告的曲目，与实际在放的声音一致
+    audible: AudibleTrack,
     ticks: u32,
     last_output_format: Option<OutputFormatInfo>,
     /// 上次报告的断流（加载代次、过渡代次），同一次断流只通知一次
@@ -234,6 +236,7 @@ impl Ticker {
         Self {
             app,
             media: MediaSync::new(media_session),
+            audible: AudibleTrack::default(),
             ticks: 0,
             last_output_format: None,
             last_stalled: None,
@@ -274,6 +277,7 @@ impl Ticker {
             self.last_stalled = None;
             self.near_end = false;
             self.media.stop();
+            self.audible.clear();
             let state = self.app.state::<AppState>();
             state.lyrics_api.hub().observe(None);
             return;
@@ -423,20 +427,21 @@ impl Ticker {
         // 元数据来源是前端镜像：PlayQueue 从不被前端填充，读它 SMTC/MPRIS 永远拿不到曲目信息（PB-01）
         let state = self.app.state::<AppState>();
         let metadata = state.media_metadata.lock().clone();
+        // 界面先登记请求再推曲目，所以在取到曲目之后核对，不会把新曲目配上旧进度
+        let loaded = state.playback_generation.load(Ordering::Acquire) == snapshot.generation;
+        let sample = PlaybackSample {
+            // 播完最后一首后引擎仍算在播放，位置却不再前进
+            playing: snapshot.playing && snapshot.ended_transition.is_none(),
+            position_ms: snapshot.position_ms,
+            rate: f64::from(snapshot.speed),
+        };
         // 与媒体会话用同一份曲目信息：桌面歌词软件靠两边的歌名、歌手一致来配对
+        let audible = self.audible.observe(metadata.clone(), loaded, sample);
         state
             .lyrics_api
             .hub()
-            .observe(metadata.as_ref().map(|metadata| {
-                (
-                    media::lyrics_track(metadata, snapshot.duration_ms),
-                    PlaybackSample {
-                        // 播完最后一首后引擎仍算在播放，位置却不再前进
-                        playing: snapshot.playing && snapshot.ended_transition.is_none(),
-                        position_ms: snapshot.position_ms,
-                        rate: f64::from(snapshot.speed),
-                    },
-                )
+            .observe(audible.map(|(metadata, sample)| {
+                (media::lyrics_track(metadata, snapshot.duration_ms), sample)
             }));
         self.media.playback(
             metadata,

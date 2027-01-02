@@ -98,6 +98,8 @@ struct Current {
 struct State {
     current: Option<Current>,
     lyrics: Option<LyricsUpdate>,
+    /// 界面已选中、原生端还在装载的那首歌的歌词。装载慢或失败时仍在放上一首，不能顶掉它的歌词
+    upcoming: Option<LyricsUpdate>,
     /// 已有歌词时又在取更好的版本
     updating: bool,
     track_revision: u64,
@@ -111,6 +113,19 @@ impl State {
         self.lyrics
             .as_ref()
             .filter(|lyrics| lyrics.track_id == track.id)
+    }
+
+    fn adopt_upcoming(&mut self) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        if let Some(lyrics) = self
+            .upcoming
+            .take_if(|lyrics| lyrics.track_id == current.track.id)
+        {
+            self.lyrics = Some(lyrics);
+            self.updating = false;
+        }
     }
 }
 
@@ -165,7 +180,8 @@ impl Hub {
                 self.version
                     .send_modify(|version| version.playback_revision += 1);
             }
-            current => {
+            _ => {
+                let current = &mut state.current;
                 let switched = current
                     .as_ref()
                     .is_none_or(|current| current.track.id != track.id);
@@ -178,6 +194,7 @@ impl Hub {
                 });
                 if switched {
                     state.track_revision += 1;
+                    state.adopt_upcoming();
                 }
                 self.bump_revision();
             }
@@ -187,6 +204,15 @@ impl Hub {
     /// 界面推来的歌词；内容没变时不通知
     pub fn set_lyrics(&self, update: LyricsUpdate) {
         let mut state = self.state.lock();
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|current| current.track.id != update.track_id)
+        {
+            state.upcoming = Some(update);
+            return;
+        }
+        state.upcoming = None;
         let was_shown = state.lyrics().is_some();
         // 轻量模式重建页面时会重新取词，取到之前手上这份仍然有效
         let keeps_text = update.state == LyricsState::Loading
