@@ -271,7 +271,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   libraryTabOrder: [],
   homeLayout: defaultHomeLayout(),
   closeToTray: true,
-  lightweightMode: false,
+  lightweightMode: true,
   autostartToTray: true,
   showCoverBadge: true,
   showNowPlayingTitle: true,

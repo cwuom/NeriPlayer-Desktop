@@ -1813,6 +1813,7 @@ export const usePlayerStore = defineStore('player', () => {
     pendingReplayIndex,
     insertQueueNext, heartbeatSession, restoreHeartbeatState,
     setResolvedStreamUrls, prepareBiliVideoSkipTrack, readPlaybackAudioInfo, applyPersistedSettings,
+    playbackRate: effectivePlaybackSpeed, maybePrefetchNext,
   })
 
   loadPlayerState()

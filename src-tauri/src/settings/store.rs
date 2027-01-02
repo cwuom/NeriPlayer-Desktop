@@ -453,7 +453,7 @@ impl Default for AppSettings {
             library_tab_order: Vec::new(),
             home_layout: HomeLayout::default(),
             close_to_tray: true,
-            lightweight_mode: false,
+            lightweight_mode: true,
             autostart_to_tray: true,
             show_cover_badge: true,
             show_now_playing_title: true,
@@ -1141,14 +1141,14 @@ mod tests {
     }
 
     #[test]
-    fn lightweight_mode_is_opt_in_and_survives_settings_round_trip() {
+    fn lightweight_mode_is_on_unless_the_settings_say_otherwise() {
         let mut settings: AppSettings = serde_json::from_str(r#"{"closeToTray":true}"#).unwrap();
-        assert!(!settings.lightweight_mode);
-        settings.lightweight_mode = true;
+        assert!(settings.lightweight_mode);
+        settings.lightweight_mode = false;
         let saved = serde_json::to_value(settings).unwrap();
-        assert_eq!(saved["lightweightMode"], true);
+        assert_eq!(saved["lightweightMode"], false);
         let loaded: AppSettings = serde_json::from_value(saved).unwrap();
-        assert!(loaded.lightweight_mode);
+        assert!(!loaded.normalized().lightweight_mode);
     }
 
     #[test]

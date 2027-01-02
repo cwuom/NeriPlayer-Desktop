@@ -26,6 +26,9 @@ const COOKIE_SYNC_TICKS: u32 = 300;
 const TRAY_CHECKPOINT_TICKS: u32 = 75;
 /// 暂停时位置不再变，隔约 1s 才重发一次：每次都发会一直唤醒页面，完全不发则刚重建的页面收不到位置
 const UNCHANGED_POSITION_TICKS: u32 = 5;
+/// 收在托盘里时，提前这么久重建页面：留出加载页面和给下一首取流的时间。
+/// 前端在比这更早的时刻就不再释放页面（trayHandoff.ts），两边不会来回拉扯
+const NEXT_TRACK_LEAD_MS: f64 = 15_000.0;
 /// 在锁外等音频线程回答"是否已经播完"的上限
 const FINISHED_QUERY_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -208,6 +211,13 @@ impl PositionReports {
     }
 }
 
+/// 按倍速折算成还要放多久。时长未知时（例如直播）不算临近曲终
+fn is_near_end(position_ms: u64, duration_ms: u64, speed: f32) -> bool {
+    duration_ms > 0
+        && duration_ms.saturating_sub(position_ms) as f64
+            <= NEXT_TRACK_LEAD_MS * f64::from(speed.max(0.0))
+}
+
 struct Ticker {
     app: AppHandle,
     media: MediaSync,
@@ -216,6 +226,7 @@ struct Ticker {
     /// 上次报告的断流（加载代次、过渡代次），同一次断流只通知一次
     last_stalled: Option<(Option<u64>, u64)>,
     position_reports: PositionReports,
+    near_end: bool,
 }
 
 impl Ticker {
@@ -227,6 +238,7 @@ impl Ticker {
             last_output_format: None,
             last_stalled: None,
             position_reports: PositionReports::default(),
+            near_end: false,
         }
     }
 
@@ -260,6 +272,7 @@ impl Ticker {
         tray_cmd::sync_playing(&self.app, snapshot.as_ref().is_some_and(|s| s.playing));
         let Some(snapshot) = snapshot else {
             self.last_stalled = None;
+            self.near_end = false;
             self.media.stop();
             let state = self.app.state::<AppState>();
             state.lyrics_api.hub().observe(None);
@@ -267,6 +280,13 @@ impl Ticker {
         };
         self.emit_position(&snapshot);
         self.sync_media_session(&snapshot);
+        // 每次临近曲终只提醒一次，重建失败时不反复重试，曲终通知会再叫醒页面
+        let near_end = snapshot.playing
+            && is_near_end(snapshot.position_ms, snapshot.duration_ms, snapshot.speed);
+        if near_end && !self.near_end {
+            tray_cmd::lightweight::prepare_next_track(&self.app);
+        }
+        self.near_end = near_end;
         self.check_finished();
     }
 
@@ -525,6 +545,16 @@ mod tests {
         let pace = Duration::from_millis(50);
         assert!(wait_for_actions(&actions, started + pace).is_empty());
         assert!(started.elapsed() >= pace);
+    }
+
+    #[test]
+    fn the_end_of_a_song_is_near_by_listening_time() {
+        assert!(!is_near_end(100_000, 180_000, 1.0));
+        assert!(is_near_end(165_000, 180_000, 1.0));
+        assert!(is_near_end(150_000, 180_000, 2.0));
+        assert!(!is_near_end(170_000, 180_000, 0.5));
+        assert!(is_near_end(181_000, 180_000, 1.0));
+        assert!(!is_near_end(5_000, 0, 1.0));
     }
 
     #[test]
