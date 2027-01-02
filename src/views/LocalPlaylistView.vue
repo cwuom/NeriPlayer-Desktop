@@ -20,12 +20,15 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import M3Dialog from '@/components/ui/M3Dialog.vue'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
+import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
+import PlaylistSortDetail from '@/components/library/PlaylistSortDetail.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocalPlaylistNeteaseSync from '@/components/library/LocalPlaylistNeteaseSync.vue'
+import { usePlaylistSort } from '@/composables/library/usePlaylistSort'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackActivation } from '@/composables/useTrackActivation'
@@ -87,7 +90,7 @@ let dragRowSnapshots: Array<{
   layoutTop: number
   layoutHeight: number
 }> = []
-let dragLandingTimer: ReturnType<typeof window.setTimeout> | null = null
+let dragLandingTimer: number | null = null
 // 拖拽行的相邻行 key，用于屏蔽等价于原位的无效落点
 let dragPrevSiblingKey: string | null = null
 let dragNextSiblingKey: string | null = null
@@ -155,8 +158,13 @@ function scheduleDragGlassActivation() {
   })
 }
 
+const playlistSort = usePlaylistSort(`local:${String(route.params.id)}`)
 /** 模组整理过的样子，只用来显示和播放。删除和排序改的始终是歌单自己那一份 */
-const shownTracks = useShownPlaylist(() => ({ source: 'local', id: String(route.params.id), title: playlistName.value }), () => tracks.value)
+const shownTracks = playlistSort.apply(
+  useShownPlaylist(() => ({ source: 'local', id: String(route.params.id), title: playlistName.value }), () => tracks.value),
+)
+/** 看到的不是歌单自己的顺序时，拖到哪里都对不上真正的位置 */
+const reorderLocked = () => modsArrangePlaylists() || playlistSort.active
 
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, shownTracks.value, track =>
   trackSearchTokens({ ...track, album: displayAlbum(track.album || '') })))
@@ -264,7 +272,7 @@ async function loadDetail(options: { silent?: boolean } = {}) {
     tracks.value = [...trackList]
     // 静默刷新不重复预取，减少 IO；也不算一次打开
     if (!silent) {
-      player.prefetchPlaybackTracks(tracks.value)
+      player.prefetchPlaybackTracks(shownTracks.value)
       if (playlist.value) {
         recordPlaylistOpen({
           source: 'local',
@@ -498,7 +506,7 @@ function invertSelectionVisible() {
 }
 
 function onTrackDragPointerDown(e: PointerEvent, track: TrackInfo) {
-  if (!selectionMode.value || isPersistingTrackOrder.value || modsArrangePlaylists()) return
+  if (!selectionMode.value || isPersistingTrackOrder.value || reorderLocked()) return
   if (e.pointerType === 'mouse' && e.button !== 0) return
   e.preventDefault()
   clearDragLandingState()
@@ -917,6 +925,7 @@ onUnmounted(() => {
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
             </button>
+            <PlaylistSortButton :sort="playlistSort" />
             <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
             </button>
@@ -963,7 +972,7 @@ onUnmounted(() => {
           @delete="requestBatchRemove"
           @exit="leaveSelectionMode"
         />
-        <TrackListHeader album more />
+        <TrackListHeader album more :sort="playlistSort" />
         <div ref="trackListRef" class="track-list">
         <div
           class="drop-indicator"
@@ -1015,6 +1024,7 @@ onUnmounted(() => {
             <div class="track-meta">{{ track.artist }}<span v-if="displayAlbum(track.album)" class="track-meta-album"> · {{ displayAlbum(track.album) }}</span></div>
           </div>
           <div class="track-album">{{ displayAlbum(track.album) }}</div>
+          <PlaylistSortDetail :sort="playlistSort" :track="track" album-shown />
           <span
             v-if="downloadStore.isDownloaded(track.id)"
             class="track-download-badge material-symbols-rounded filled"
@@ -1024,8 +1034,8 @@ onUnmounted(() => {
             v-if="selectionMode"
             class="track-drag-handle material-symbols-rounded"
             type="button"
-            :disabled="isPersistingTrackOrder || modsArrangePlaylists()"
-            :title="t('common.drag_to_reorder')"
+            :disabled="isPersistingTrackOrder || reorderLocked()"
+            :title="t(playlistSort.active ? 'library.playlist_reorder_locked' : 'common.drag_to_reorder')"
             @pointerdown.stop="onTrackDragPointerDown($event, track)"
             @click.stop
           >drag_handle</button>

@@ -35,6 +35,9 @@ export interface TrackStat {
   firstPlayedAt: number
 }
 
+/** 一首歌一共听了多少，歌单按播放情况排序用 */
+export type TrackPlays = Pick<TrackStat, 'playCount' | 'totalListenMs' | 'lastPlayedAt'>
+
 export interface StatsSummary {
   period: StatsPeriod
   totalPlayCount: number
@@ -252,6 +255,12 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     return invoke<TrackStat | null>('get_track_playback_stat', { track: toBackendTrack(track) })
   }
 
+  /** 一批歌的累计统计，顺序和传入的一致，没听过的为 null */
+  async function trackPlays(tracks: readonly TrackInfo[]): Promise<(TrackPlays | null)[]> {
+    await settle()
+    return invoke<(TrackPlays | null)[]>('get_tracks_playback_plays', { tracks: tracks.map(toBackendTrack) })
+  }
+
   /** 统计页打开期间保持数字最新，返回值在页面关闭时调用 */
   function watchLive(): () => void {
     liveViews++
@@ -321,6 +330,7 @@ export const usePlaybackStatsStore = defineStore('playbackStats', () => {
     refresh,
     flushAndRefresh,
     trackTotal,
+    trackPlays,
     watchLive,
     msUntilPlayCount,
     unconfirmedSessions,

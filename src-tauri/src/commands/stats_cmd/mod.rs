@@ -7,7 +7,7 @@ use tauri::{AppHandle, State};
 use crate::state::{AppState, TrackSource};
 use neri_common::error::{AppError, AppResult};
 use neri_library::stats::{
-    self, PlaybackHistory, PlaybackSession, PlaybackStatsSummary, StatsPeriod,
+    self, PlaybackHistory, PlaybackSession, PlaybackStatsSummary, StatsPeriod, TrackPlays,
 };
 use neri_library::sync::manager;
 
@@ -232,6 +232,19 @@ pub async fn get_track_playback_stat(
 ) -> AppResult<Option<neri_model::sync::models::SyncTrackStat>> {
     let identity_key = manager::playback_stats_identity_key_pub(&track);
     Ok(state.stats.lock().track_total(&identity_key).cloned())
+}
+
+/// 歌单按播放情况排序用：一次读完整张歌单，顺序和传入的一致，没听过的为 null
+#[tauri::command]
+pub async fn get_tracks_playback_plays(
+    tracks: Vec<crate::state::TrackInfo>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<Option<TrackPlays>>> {
+    let identity_keys: Vec<String> = tracks
+        .iter()
+        .map(manager::playback_stats_identity_key_pub)
+        .collect();
+    Ok(state.stats.lock().track_plays(&identity_keys))
 }
 
 /// 模组读收听记录用：头尾两天都算在内，写成 `2026-12-23`，空着表示不限

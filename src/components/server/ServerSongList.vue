@@ -6,8 +6,10 @@ import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import TrackContextMenu from '@/components/TrackContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
+import PlaylistSortDetail from '@/components/library/PlaylistSortDetail.vue'
 import TrackListHeader from '@/components/library/TrackListHeader.vue'
 import ModBadges from '@/components/mods/source/ModBadges.vue'
+import type { PlaylistSort } from '@/composables/library/usePlaylistSort'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useSelectionActions } from '@/composables/selection/useSelectionActions'
 import { useTrackSelection } from '@/composables/useTrackSelection'
@@ -27,6 +29,8 @@ const props = defineProps<{
   resetKey?: string
   /** 隐藏专辑列（专辑详情里每行都一样） */
   hideAlbum?: boolean
+  /** 歌单的排序，用来在每行标出排序依据 */
+  sort?: PlaylistSort
   /** 能把歌移出这个歌单，点了以后发出 remove */
   removable?: boolean
 }>()
@@ -124,7 +128,7 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), leaveSelectionMod
       @delete="removeSelected"
       @exit="leaveSelectionMode"
     />
-    <TrackListHeader :album="!hideAlbum" more />
+    <TrackListHeader :album="!hideAlbum" more :sort="sort" />
     <div class="track-list">
       <div
         v-for="(track, index) in visibleItems"
@@ -163,6 +167,7 @@ defineExpose({ enterSelectionMode: () => enterSelectionMode(), leaveSelectionMod
           <div class="track-meta">{{ track.artist }}<span v-if="track.album && !hideAlbum" class="track-meta-album"> · {{ track.album }}</span></div>
         </div>
         <div v-if="!hideAlbum" class="track-album">{{ track.album }}</div>
+        <PlaylistSortDetail v-if="sort" :sort="sort" :track="track" :album-shown="!hideAlbum" />
         <div class="track-duration">{{ formatDuration(track.durationMs) }}</div>
         <button
           v-if="!selectionMode"

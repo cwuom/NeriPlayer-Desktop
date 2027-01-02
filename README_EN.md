@@ -134,6 +134,7 @@ The songs you want are often scattered over several apps. In NeriPlayer, one son
 - **Find**: search by platform in Explore, or paste a link someone sent you
 - **Queue**: put a song next, or drag songs into the order you want
 - **Mix**: your own playlists can hold platform songs and local files side by side
+- **Sort** any playlist by title, artist, album, duration, date added, or how you listened. Each song shows when it was added or how often you played it, and the playlist's own order stays as it was
 - **Bring your own server**: connect Navidrome and browse it by album, song, or artist. Playback and downloads use the original files
 - **Fall back**: when a NetEase song cannot play in full, the app can look for the same song on your computer first, then on Bilibili. Both can be turned on or off
 
