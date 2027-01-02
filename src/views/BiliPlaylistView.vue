@@ -10,11 +10,13 @@ import { useDelayedFlag } from '@/composables/useDelayedFlag'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import AddToPlaylistDialog from '@/components/AddToPlaylistDialog.vue'
+import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import TrackSelectionToolbar from '@/components/TrackSelectionToolbar.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
 import { useSelectionActions } from '@/composables/selection/useSelectionActions'
+import { usePlaylistSort } from '@/composables/library/usePlaylistSort'
 import { useTrackSelection } from '@/composables/useTrackSelection'
 import { useTrackActivation } from '@/composables/useTrackActivation'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
@@ -87,10 +89,13 @@ function saveDetailCache(cacheKey: string, snapshot: BiliFolderSnapshot = {}) {
   })
 }
 
+const playlistSort = usePlaylistSort(() => (route.name === 'bili-playlist'
+  ? `bilibili:${String(route.query.kind || 'favorite')}:${String(route.params.mediaId)}`
+  : null))
 /** 模组整理过的样子。编号前面的种类和手机上一样 */
-const shownTracks = useShownPlaylist(() => ({
+const shownTracks = playlistSort.apply(useShownPlaylist(() => ({
   source: 'bilibili', id: `${String(route.query.kind || 'favorite')}-${String(route.params.mediaId)}`, title: folderName.value,
-}), () => tracks.value)
+}), () => tracks.value))
 const filteredTracks = computed(() => filterAndRank(searchQuery.value, shownTracks.value, trackSearchTokens))
 
 // 大列表分块渲染（WebKitGTK 上千行一次性渲染会卡顿）
@@ -619,6 +624,7 @@ onMounted(() => {
             <button class="hero-icon-btn" :title="t('player.shuffle_play')" @click="shufflePlay">
               <span class="material-symbols-rounded">shuffle</span>
             </button>
+            <PlaylistSortButton :sort="playlistSort" />
             <button class="hero-icon-btn" :title="t('common.multi_select')" @click="enterSelectionMode()">
               <span class="material-symbols-rounded">checklist</span>
             </button>

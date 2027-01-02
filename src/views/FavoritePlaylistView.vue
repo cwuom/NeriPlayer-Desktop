@@ -5,9 +5,11 @@ import { useI18n } from 'vue-i18n'
 import { invoke } from '@tauri-apps/api/core'
 import { normalizeTrack, usePlayerStore, type TrackInfo } from '@/stores/player'
 import { useBiliVideoPartsStore } from '@/stores/biliVideoParts'
+import PlaylistSortButton from '@/components/library/PlaylistSortButton.vue'
 import BilibiliCoverImage from '@/components/BilibiliCoverImage.vue'
 import ModContextMenu from '@/components/mods/app/ModContextMenu.vue'
 import LocateTrackFab from '@/components/LocateTrackFab.vue'
+import { usePlaylistSort } from '@/composables/library/usePlaylistSort'
 import { useLocateCurrentTrack } from '@/composables/useLocateCurrentTrack'
 import { useIncrementalList } from '@/composables/useIncrementalList'
 import { useTrackDownloadMenu } from '@/composables/useTrackDownloadMenu'
@@ -35,7 +37,9 @@ const loadFailed = ref(false)
 const name = ref('')
 const source = ref('')
 const coverUrl = ref('')
-const tracks = ref<TrackInfo[]>([])
+const loadedTracks = ref<TrackInfo[]>([])
+const playlistSort = usePlaylistSort(`favorite:${String(route.params.id ?? '')}`)
+const tracks = playlistSort.apply(loadedTracks)
 
 const favoriteId = computed(() => String(route.params.id ?? ''))
 
@@ -55,7 +59,7 @@ async function load() {
     const raw = await invoke<unknown>('list_favorite_playlists')
     const found = asArray(raw).find(item => String(dig(item, 'id') ?? '') === favoriteId.value)
     if (!found) {
-      tracks.value = []
+      loadedTracks.value = []
       return
     }
     name.value = String(dig(found, 'name') ?? '')
@@ -64,12 +68,12 @@ async function load() {
     // 收藏项的曲目随同步数据一起落地，这里不需要再打平台接口，
     // 断网或平台接口异常时也能正常打开
     // tracks 由后端从同步内部模型转换而来 (id/title/coverUrl 可直接播放), songs 是原始同步数据
-    tracks.value = asArray(dig(found, 'tracks') || dig(found, 'songs'))
+    loadedTracks.value = asArray(dig(found, 'tracks') || dig(found, 'songs'))
       .map(item => normalizeTrack(item))
       .filter((track: TrackInfo) => !!track.id && !!track.title)
   } catch (e) {
     log.error('load favorite playlist failed:', e)
-    tracks.value = []
+    loadedTracks.value = []
     loadFailed.value = true
   } finally {
     loading.value = false
@@ -193,6 +197,7 @@ onMounted(load)
           <span class="material-symbols-rounded" style="font-size: 20px">shuffle</span>
           <span>{{ t('player.shuffle_play') }}</span>
         </button>
+        <PlaylistSortButton :sort="playlistSort" />
       </div>
 
       <div class="track-list">

@@ -115,6 +115,10 @@ Settings → About, rather than only `1.0.0` or the package filename.
 - **Library and artists**: local playlists, favorite playlists and artists, downloads,
   NetEase playlists/albums, Bilibili favorites, and YouTube Music playlists;
   category search, load-more lists, multi-selection, drag-and-drop, and context menus.
+- **Sorting inside a playlist**: the sort button on a playlist page orders songs by default order, date added, title,
+  artist, or album, ascending or descending, and playback follows that order. Each playlist remembers its own choice
+  on this computer. The playlist's own order stays the same and nothing is synced; switch back to the default order to
+  drag songs. Date added is hidden when the platform does not provide it, as with YouTube Music.
 - **Queue and resume**: shuffle, repeat, reordering, saved playback progress, and long-form resume.
   Shuffle shows the actual playback order; switch to the original order to drag tracks into place.
 - **Heartbeat mode**: with a NetEase login the shuffle button gains a heartbeat step that queues NetEase's

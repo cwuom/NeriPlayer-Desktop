@@ -1,31 +1,43 @@
-export type LocalTrackSortBy = 'default' | 'modified' | 'title' | 'artist' | 'album' | 'duration'
+export type LocalTrackSortBy = 'default' | 'added' | 'modified' | 'title' | 'artist' | 'album' | 'duration'
 
-const textOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
-
-export function sortLocalTracks<T extends {
+interface SortableTrack {
   title: string
   artist: string
   album: string
   durationMs: number
+  addedAt?: number
   fileModifiedMs?: number
-}>(tracks: readonly T[], sortBy: LocalTrackSortBy, descending = false): T[] {
-  const result = [...tracks]
-  if (sortBy === 'default') return descending ? result.reverse() : result
+}
 
-  return result.sort((left, right) => {
-    let order: number
-    if (sortBy === 'modified') {
-      const leftTime = left.fileModifiedMs
-      const rightTime = right.fileModifiedMs
-      const leftKnown = typeof leftTime === 'number' && Number.isFinite(leftTime) && leftTime > 0
-      const rightKnown = typeof rightTime === 'number' && Number.isFinite(rightTime) && rightTime > 0
-      if (!leftKnown || !rightKnown) return Number(rightKnown) - Number(leftKnown)
-      order = leftTime - rightTime
-    } else if (sortBy === 'duration') {
-      order = left.durationMs - right.durationMs
-    } else {
-      order = textOrder.compare(left[sortBy], right[sortBy])
-    }
-    return descending ? -order : order
-  })
+const textOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+
+/** 两边都有值时返回 null；缺的一方不管升序降序都排在最后 */
+function missingLast(leftKnown: boolean, rightKnown: boolean): number | null {
+  return leftKnown && rightKnown ? null : Number(rightKnown) - Number(leftKnown)
+}
+
+export function isKnownTime(time: number | undefined): time is number {
+  return typeof time === 'number' && Number.isFinite(time) && time > 0
+}
+
+function compareTimes(left = 0, right = 0, sign: 1 | -1): number {
+  return missingLast(isKnownTime(left), isKnownTime(right)) ?? sign * (left - right)
+}
+
+function compareText(left: string, right: string, sign: 1 | -1): number {
+  return missingLast(left.trim() !== '', right.trim() !== '') ?? sign * textOrder.compare(left, right)
+}
+
+export function sortLocalTracks<T extends SortableTrack>(
+  tracks: readonly T[], sortBy: LocalTrackSortBy, descending = false,
+): T[] {
+  const result = [...tracks]
+  const sign = descending ? -1 : 1
+  switch (sortBy) {
+    case 'default': return descending ? result.reverse() : result
+    case 'added': return result.sort((left, right) => compareTimes(left.addedAt, right.addedAt, sign))
+    case 'modified': return result.sort((left, right) => compareTimes(left.fileModifiedMs, right.fileModifiedMs, sign))
+    case 'duration': return result.sort((left, right) => sign * (left.durationMs - right.durationMs))
+    default: return result.sort((left, right) => compareText(left[sortBy], right[sortBy], sign))
+  }
 }

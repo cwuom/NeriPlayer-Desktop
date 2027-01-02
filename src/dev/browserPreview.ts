@@ -83,6 +83,7 @@ async function neteasePlaylistDetail(id: number): Promise<unknown> {
       name: playlist?.name ?? usage?.name ?? '示例歌单', coverImgUrl: playlist?.picUrl ?? usage?.coverUrl ?? sampleCover(0),
       trackCount: 24, playCount: playlist?.playCount ?? 86_000, creator: { nickname: 'Preview' },
       description: '夜里开车时听的歌。慢一点，留一点空白。', tracks: neteaseSongs(24),
+      trackIds: neteaseSongs(24).map((song, index) => ({ id: song.id, at: Date.now() - (index * 7 % 24) * 86_400_000 })),
     },
   }
 }

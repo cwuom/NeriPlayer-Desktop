@@ -3,6 +3,8 @@ export interface ContextMenuItemOptions {
   icon?: string
   disabled?: boolean
   danger?: boolean
+  /** 单选项：是不是现在选中的那个。不填就是普通的操作 */
+  checked?: boolean
   shortcut?: string
   /** 写在名字下面的一行小字 */
   note?: string
