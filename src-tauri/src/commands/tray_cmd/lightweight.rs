@@ -47,11 +47,14 @@ pub(super) enum Request<'a> {
     Event(&'static str, &'a Value),
     /// 桌面环境改了音量，引擎已经生效：只等页面重建时补给它，不为此唤醒页面
     Volume(f64),
+    /// 这首快放完了：先把隐藏的页面建好，由它无缝接下一首
+    NextTrack,
 }
 
 #[derive(Default)]
 struct PendingActions {
     show_window: bool,
+    next_track: bool,
     events: Vec<(&'static str, Value)>,
     volume: Option<f64>,
 }
@@ -62,6 +65,7 @@ impl PendingActions {
             Request::Show => self.show_window = true,
             Request::Event(name, payload) => self.events.push((name, payload.clone())),
             Request::Volume(volume) => self.volume = Some(volume),
+            Request::NextTrack => self.next_track = true,
         }
     }
 
@@ -79,7 +83,7 @@ impl PendingActions {
     }
 
     fn needs_window(&self) -> bool {
-        self.show_window || !self.events.is_empty()
+        self.show_window || self.next_track || !self.events.is_empty()
     }
 }
 
@@ -461,6 +465,11 @@ pub(super) fn request(app: &AppHandle, request: Request<'_>) -> bool {
     true
 }
 
+/// 页面要在曲终前就绪并备好下一首，不然两首歌之间会多出重建页面的停顿
+pub fn prepare_next_track(app: &AppHandle) {
+    request(app, Request::NextTrack);
+}
+
 /// 快捷键仍由插件注册，原 WebView 的 JS 回调已随页面释放。
 /// 新页面注册自己的回调后同一次按键两边都会收到，前端按按下时间去掉重复的那份。
 pub fn shortcut_pressed(app: &AppHandle, shortcut: &Shortcut) {
@@ -784,6 +793,16 @@ mod tests {
             pending.events,
             [("media:next", Value::Null), ("media:pause", Value::Null)]
         );
+    }
+
+    #[test]
+    fn the_end_of_a_song_brings_the_page_back_without_showing_it() {
+        let mut phase = Phase::Dormant;
+        let mut pending = PendingActions::default();
+        pending.push(Request::NextTrack);
+        assert!(phase.begin_restore(&pending));
+        assert!(!pending.show_window);
+        assert!(pending.take_events().is_empty());
     }
 
     #[test]

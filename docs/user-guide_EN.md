@@ -206,9 +206,9 @@ Settings → About, rather than only `1.0.0` or the package filename.
   media keys, in-app/global shortcuts, macOS menu bar lyrics, recent logs, and diagnostic reports.
 
 Under **Settings → General → Startup & window**, enable **Minimize to Tray on Close** to use
-**Lightweight Mode**. This option is off by default. When enabled, closing to the tray unloads
-the main WebView while music continues playing. Track changes and tray controls can briefly
-reload the interface in the background. Reopening the window restores the previous page and
+**Lightweight Mode**. It is on for new installs; if your previous version already had this switch, an update leaves it as it was. Closing to the tray then unloads
+the main WebView while music continues playing. Shortly before a song ends, and when you
+use the tray controls, the interface loads briefly in the background, so the next song starts without an extra pause. Reopening the window restores the previous page and
 playback position. Desktop lyrics, Listen Together, sleep timers, and downloads keep the interface
 loaded while they need it. On Linux the hidden page is kept while music plays and released after
 60 seconds of pause or stop.
